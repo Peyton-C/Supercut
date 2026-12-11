@@ -70,6 +70,7 @@ Supercut keeps only what is specific to mashups. Generic audio work lives in pcm
 | `src/supercut/lint.py` | The craft rules, by role |
 | `src/supercut/roadmap.py` | The roadmap table for reviewers |
 | `src/supercut/render.py` | Sources loaded, placed through `pcmusic.arrange`, mixed and mastered into `renders/` |
+| `src/supercut/review.py` | Reviewer packets, their flags, the maker's answers, and approval by setup |
 | `src/supercut/export.py` | An approved render's deliverables, its stem file made by bejeweled in its own environment |
 | `src/supercut/cli.py` | The `supercut` command |
 

@@ -13,8 +13,8 @@ Export refuses, and writes nothing, unless all of these hold.
 
 | Check | Why |
 | --- | --- |
-| The project's `approved` names the render | Deliverables wait for the review to pass |
-| The render is full and mastered, and the project still renders the same | A render of an older project, or an audition, never ships. Approving and tagging change no audio, so they do not count as changes |
+| The project's `approved` names the render | Deliverables wait for the review to pass, and `supercut approve` sets it |
+| The render is full and mastered, and the project still renders the same | A render of an older project, or an audition, never ships. Approving, tagging and the setup change no audio, so they do not count as changes |
 | `export.key` is set | pcmusic finds under 80% of keys right, and a wrong `TKEY` misleads every DJ program that reads it |
 | No deliverable is there yet | Pass `--replace` to write over them |
 | The stems sum to the master within 0.1 LU, with no lag | The stems are locked to the master by `pcmusic.master.lock_stems`, so muting one on a deck never jumps the level |

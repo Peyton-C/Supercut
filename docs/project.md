@@ -9,6 +9,7 @@ Supercut writes the file with one placement or section a line, so a diff shows w
 | `schema`, `version` | `supercut.project`, 1. Supercut refuses a version it does not know |
 | `title` | `<A> x <B>` |
 | `tone` | `serious`, `deadpan` or `collision`, which sets how strict lint is |
+| `setup` | 1 to 5, who makes and who reviews, 2 by default. See [review.md](review.md) |
 | `grid` | The mashup's own grid, as pcmusic writes one: `bpm`, `beat_zero`, and optionally `tempo_changes` and `markers` |
 | `bars` | The mashup's length in bars from bar 1. By default it ends with the last section or placement |
 | `rate` | 44100 by default |

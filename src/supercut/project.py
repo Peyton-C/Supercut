@@ -20,6 +20,8 @@ VERSION = 1
 
 ROLES = ("groove", "low-end", "hook", "pad", "vocal", "fx")
 TONES = ("serious", "deadpan", "collision")
+# The maker and reviewer setups; see docs/review.md
+SETUPS = (1, 2, 3, 4, 5)
 
 # pcmusic.mixchain's buses. A project may add its own, each folding into one of these.
 BUSES = ("Drums", "Bass", "Other", "Vocals", "Backing", "Vocal Throws", "Other Throws", "Drum Throws")
@@ -289,12 +291,15 @@ def parse(doc: dict, path: str | None = None) -> Project:
         r.fail("version", f"must be {VERSION}; this Supercut reads version {VERSION} only")
     r.unknown(doc, {"schema", "version", "title", "artist", "tone", "rate", "grid", "bars", "songs",
                     "sources", "sections", "buses", "placements", "windows", "curve", "vocal_curve",
-                    "mix", "master", "lint", "export", "approved", "_sha256"}, "")
+                    "mix", "master", "lint", "export", "approved", "setup", "_sha256"}, "")
 
     title = r.get(doc, "title", "", str, required=True, default="")
     tone = r.get(doc, "tone", "", str, default="serious")
     if tone not in TONES:
         r.fail("tone", f"must be one of {', '.join(TONES)}")
+    setup = doc.get("setup", 2)
+    if isinstance(setup, bool) or setup not in SETUPS:
+        r.fail("setup", f"must be one of {', '.join(map(str, SETUPS))}")
     grid = r.get(doc, "grid", "", dict, required=True, default={})
     if grid and ("bpm" not in grid or "beat_zero" not in grid):
         r.fail("grid", "needs bpm and beat_zero, as pcmusic's grid does")
@@ -491,7 +496,7 @@ def load(path: str) -> Project:
 
 
 # Fields that change no audio: approving a render or retagging it leaves the render current
-NOT_SOUND = ("approved", "export", "_sha256")
+NOT_SOUND = ("approved", "export", "setup", "_sha256")
 
 
 def sound_digest(doc: dict) -> str:

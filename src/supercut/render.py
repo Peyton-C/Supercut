@@ -30,6 +30,10 @@ class Blocked(RuntimeError):
         super().__init__("\n".join(f"{f.rule} at bar {f.start:g}: {f.message}" for f in findings))
 
 
+class Unreviewed(RuntimeError):
+    """A render asked for before the plan passed the structure review its setup needs."""
+
+
 class _Files:
     """Audio read once per render, however many sources share a file."""
 
@@ -257,6 +261,12 @@ def render(project: Project, name: str, *, start: float | None = None, end: floa
     findings = lint_.lint(project)
     if check and lint_.blocking(findings):
         raise Blocked(lint_.blocking(findings))
+    if check:
+        # Imported here: review builds on render for its reference clips
+        from . import review
+        if not review.plan_passed(project):
+            raise Unreviewed(f"setup {review.setup(project)} reviews the plan's structure before any audio; "
+                             "make a structure packet for the plan and record its review")
     partial = start is not None or end is not None
     do_master = not partial if do_master is None else do_master
 

@@ -16,36 +16,6 @@ has_bejeweled = pytest.mark.skipif(
     reason="needs a bejeweled checkout beside Supercut")
 
 
-@pytest.fixture(scope="module")
-def rendered(tmp_path_factory):
-    """A short two-song mashup, rendered and mastered once for every test here."""
-    from conftest import BASE
-    import copy
-    folder = tmp_path_factory.mktemp("mashup")
-    doc = copy.deepcopy(BASE)
-    doc["sections"] = [{"name": "Verse", "start": 1, "bars": 8, "vocal": "b", "instrumental": "a"}]
-    doc["placements"] = [
-        {"bus": "Drums", "source": "a", "stem": "Drums", "at": 1, "from": 1, "bars": 8},
-        {"bus": "Bass", "source": "a", "stem": "Bass", "at": 1, "from": 1, "bars": 8},
-        {"bus": "Vocals", "source": "b", "stem": "Vocals", "at": 1, "from": 1, "bars": 8},
-    ]
-    doc["lint"] = {"runtime": [10, 20]}
-    # Noise bursts on the beat, not tones: a tone repeats every few hundred samples, so
-    # the lag between the stems and the master could not be told from a whole period
-    rng = np.random.default_rng(0)
-    n = 20 * RATE
-    beat = np.exp(-(np.arange(n) % (RATE // 2)) / (0.08 * RATE)).astype(np.float32)
-    for song in ("a", "b"):
-        os.makedirs(folder / "stems" / song)
-        for name in doc["sources"][song]["stems"].values():
-            hits = (0.2 * rng.standard_normal((n, 2)) * beat[:, None]).astype(np.float32)
-            audio.write(str(folder / "stems" / song / name), hits, RATE)
-    path = folder / "project.json"
-    project.save(str(path), doc)
-    render.render(project.load(str(path)), "v1")
-    return path, doc
-
-
 def approve(path, doc, **changes):
     project.save(str(path), {**doc, "approved": "v1", "export": {"key": "Am", "year": "2026"}, **changes})
     return project.load(str(path))
