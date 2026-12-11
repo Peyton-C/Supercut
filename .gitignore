@@ -10,6 +10,10 @@ dist/
 # Notes Folder
 notes/
 
+# Mashup renders and stretch caches
+renders/
+cache/
+
 # Editor and AI Stuff
 .claude/settings.local.json
 .vscode/

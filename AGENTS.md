@@ -46,7 +46,7 @@ Drafts written without this file in mind tend to need the same fixes: they run a
 Once a doc has been rewritten to this style, it is right where it contradicts this file, and this file should be updated.
 
 ## Code
-Supercut is an agent-driven mashup tool. The model works through Supercut's tools, and Supercut works through pcmusic. There is no code yet.
+Supercut is an agent-driven mashup tool. The model works through Supercut's tools, and Supercut works through pcmusic.
 
 ```
 opencode-audio          Supercut MCP server          pcmusic
@@ -63,6 +63,14 @@ Supercut keeps only what is specific to mashups. Generic audio work lives in pcm
 | Reviewer prompts and the review loop | The master chain, loudness and grid QA, listening chunks |
 | Deliverable paths and bejeweled packaging | The stem catalog, pairs, source markers, stem files |
 | The MCP server | MIDI, transcription, drums and the sampler |
+
+| Path | Owns |
+| --- | --- |
+| `src/supercut/project.py` | The project file: parsing, validation with each problem's path, and saving a placement a line |
+| `src/supercut/lint.py` | The craft rules, by role |
+| `src/supercut/roadmap.py` | The roadmap table for reviewers |
+| `src/supercut/render.py` | Sources loaded, placed through `pcmusic.arrange`, mixed and mastered into `renders/` |
+| `src/supercut/cli.py` | The `supercut` command |
 
 Supercut adds pcmusic as an editable path dependency, `uv add --editable ../pcmusic_libs`, with the `grid` extra when it tracks beats. bejeweled writes the `.stem.mp4`, and the two share pcmusic's `StemSet`.
 

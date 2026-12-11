@@ -1,0 +1,242 @@
+"""Rendering a project: its sources loaded, placed through pcmusic.arrange, mixed and mastered.
+
+The same project renders the same audio every time. Reverb seeds come from the mix
+settings, and every stretched or shifted cut is cached under the project's folder, so
+an audition of a few bars after a small change takes seconds.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, fields
+
+import numpy as np
+
+from pcmusic import analysis, arrange, audio, dsp, master, mixchain, stemfile
+from pcmusic.grid import Grid
+
+from . import lint as lint_
+from .project import Placement, Project, Source
+
+CACHE = os.path.join("cache", "stretch")
+RENDERS = "renders"
+
+
+class Blocked(RuntimeError):
+    """Lint found errors, so nothing was rendered."""
+
+    def __init__(self, findings):
+        self.findings = findings
+        super().__init__("\n".join(f"{f.rule} at bar {f.start:g}: {f.message}" for f in findings))
+
+
+class _Files:
+    """Audio read once per render, however many sources share a file."""
+
+    def __init__(self, project: Project):
+        self.project = project
+        self.cache: dict[str, dict[str, np.ndarray]] = {}
+
+    def stem_file(self, path: str) -> dict[str, np.ndarray]:
+        if path not in self.cache:
+            self.cache[path] = stemfile.read_stems(path, rate=self.project.rate)
+        return self.cache[path]
+
+    def file(self, path: str) -> np.ndarray:
+        if path not in self.cache:
+            self.cache[path] = {"": audio.read(path, rate=self.project.rate)}
+        return self.cache[path][""]
+
+
+def _sum(parts: list[np.ndarray]) -> np.ndarray:
+    out = np.zeros((max(len(p) for p in parts), 2), np.float32)
+    for part in parts:
+        out[:len(part)] += part
+    return out
+
+
+def source_grid(project: Project, source: Source) -> Grid:
+    if source.grid is not None:
+        return Grid.from_dict(source.grid)
+    return analysis.grid(analysis.read(project.resolve(source.analysis)))
+
+
+def load_source(project: Project, source: Source, files: _Files, wanted: set[str]) -> arrange.Source:
+    """The stems a render needs from one source, as pcmusic.arrange takes them."""
+    if source.file:
+        found = files.stem_file(project.resolve(source.file))
+        missing = wanted - set(found)
+        if missing:
+            raise KeyError(f"{source.name}: {source.file} has no {', '.join(sorted(missing))} "
+                           f"(has: {', '.join(found)})")
+        stems = {name: found[name] for name in wanted}
+    else:
+        folder = project.resolve(source.folder)
+        stems = {name: _sum([files.file(os.path.join(folder, f)) for f in source.stems[name]]) for name in wanted}
+    vocal = tuple(name for name in stems if source.role(name) == "vocal")
+    return arrange.Source(stems, source_grid(project, source), semitones=source.semitones, formant=vocal)
+
+
+def effect(fx: list[dict]):
+    """A placement's effects as one function of the cut audio and the rate, for pcmusic.arrange."""
+    if not fx:
+        return None
+
+    def run(samples, rate):
+        for f in fx:
+            kind = f["type"]
+            if kind == "highpass":
+                samples = dsp.highpass(samples, rate, f["hz"], f.get("order", 4))
+            elif kind == "lowpass":
+                samples = dsp.lowpass(samples, rate, f["hz"], f.get("order", 4))
+            elif kind == "bandpass":
+                samples = dsp.bandpass(samples, rate, f["low"], f["high"], f.get("order", 3))
+            elif kind == "bell":
+                samples = dsp.bell(samples, rate, f["hz"], f["gain_db"], f.get("q", 1.0))
+            elif kind == "shelf":
+                samples = dsp.shelf(samples, rate, f["hz"], f["gain_db"], f.get("high", True), f.get("slope", 1.0))
+            elif kind == "sweep":
+                samples = dsp.sweep(samples, rate, f["start_hz"], f["end_hz"], f.get("order", 2))
+            elif kind == "saturate":
+                samples = dsp.saturate(samples, f["drive_db"])
+            elif kind == "width":
+                samples = dsp.width(samples, f["mid"], f["side"])
+        return samples
+
+    return run
+
+
+def _options(p: Placement) -> dict:
+    options = {"gain_db": p.gain_db, "effect": effect(p.fx)}
+    if p.fade_in_ms is not None:
+        options["fade_in_ms"] = p.fade_in_ms
+    if p.fade_out_ms is not None:
+        options["fade_out_ms"] = p.fade_out_ms
+    return options
+
+
+def _throw_bus(project: Project, p: Placement) -> str:
+    return p.throw.get("bus") or ("Vocal Throws" if project.role_of(p) == "vocal" else "Other Throws")
+
+
+def _place(project: Project, arrangement: arrange.Arrangement, p: Placement) -> None:
+    options = _options(p)
+    arrangement.loop(p.bus, p.source, p.stem, p.at, p.start, p.bars, p.repeat, **options)
+    if p.throw is not None:
+        # A throw sends the placement's tail, or the bars it names, to a hall
+        bars = min(p.throw.get("bars", p.bars), p.bars)
+        offset = p.bars - bars
+        options = {**options, "gain_db": p.gain_db + p.throw.get("gain_db", 0.0)}
+        arrangement.place(_throw_bus(project, p), p.source, p.stem, p.at + offset, p.start + offset, bars, **options)
+
+
+def arrangement(project: Project, start: float | None = None, end: float | None = None) -> arrange.Arrangement:
+    """The project as a pcmusic Arrangement, with only the placements sounding in [start, end) when given."""
+    def sounds(p):
+        return (start is None or p.end > start) and (end is None or p.at < end)
+
+    chosen = [p for p in project.placements if sounds(p)]
+    wanted: dict[str, set[str]] = {}
+    for p in chosen:
+        wanted.setdefault(p.source, set()).add(p.stem)
+    files = _Files(project)
+    sources = {name: load_source(project, project.sources[name], files, stems) for name, stems in wanted.items()}
+    result = arrange.Arrangement(Grid.from_dict(project.grid), project.rate, sources,
+                                 bars=project.end_bar() - 1, cache=project.resolve(CACHE))
+    # Windows change only what is already on their buses, so a hit flagged after_windows
+    # plays through a gate, as build_v5's pre-chorus stomps did over the gated 808
+    for p in chosen:
+        if not p.after_windows:
+            _place(project, result, p)
+    for w in project.windows:
+        options = {} if w.ramp_ms is None else {"ramp_ms": w.ramp_ms}
+        result.window(w.buses, w.start, w.end, w.gain_db, **options)
+    for p in chosen:
+        if p.after_windows:
+            _place(project, result, p)
+    return result
+
+
+def mix_settings(project: Project) -> mixchain.Settings:
+    known = {f.name for f in fields(mixchain.Settings)}
+    unknown = set(project.mix) - known
+    if unknown:
+        raise ValueError(f"mix: no setting {', '.join(sorted(unknown))} in pcmusic.mixchain")
+    values = {k: tuple(v) if isinstance(v, list) else v for k, v in project.mix.items()}
+    return mixchain.Settings(**values)
+
+
+def master_settings(project: Project) -> tuple[master.Settings, float | None, float]:
+    options = dict(project.master)
+    target = options.pop("target", None)
+    ceiling = options.pop("ceiling", -1.0)
+    known = {f.name for f in fields(master.Settings)}
+    unknown = set(options) - known
+    if unknown:
+        raise ValueError(f"master: no setting {', '.join(sorted(unknown))} in pcmusic.master")
+    return master.Settings(**options), target, ceiling
+
+
+@dataclass
+class Render:
+    folder: str
+    stems: dict[str, np.ndarray]
+    premaster: np.ndarray
+    mastered: np.ndarray | None
+    report: dict
+
+
+def _bar_sample(project: Project, bar: float) -> int:
+    grid = Grid.from_dict(project.grid)
+    return max(0, int(round(float(grid.time_at((bar - 1) * grid.beats_per_bar)) * project.rate)))
+
+
+def render(project: Project, name: str, *, start: float | None = None, end: float | None = None,
+           do_master: bool | None = None, check: bool = True) -> Render:
+    """Render the project, or the bars [start, end), into renders/<name>/.
+
+    Lint errors block it. A full render is mastered by default and an audition is not,
+    since mastering takes several passes of FFmpeg.
+    """
+    findings = lint_.lint(project)
+    if check and lint_.blocking(findings):
+        raise Blocked(lint_.blocking(findings))
+    partial = start is not None or end is not None
+    do_master = not partial if do_master is None else do_master
+
+    arr = arrangement(project, start, end)
+    buses = arr.render()
+    # A project's own buses fold into the mix chain's, after their windows have run
+    folded: dict[str, np.ndarray] = {}
+    for bus, samples in buses.items():
+        target = project.target_bus(bus)
+        folded[target] = samples if target not in folded else folded[target] + samples
+    curve = arr.curve(project.curve) if project.curve else None
+    vocal_curve = arr.curve(project.vocal_curve) if project.vocal_curve else None
+    stems = mixchain.chain(folded, project.rate, mix_settings(project), curve=curve, vocal_curve=vocal_curve)
+    premaster = mixchain.premaster(stems)
+
+    # Crop after the mix chain, so its envelopes and reverbs have the bars before to run on
+    first = _bar_sample(project, start) if start is not None else 0
+    last = _bar_sample(project, end) if end is not None else len(premaster)
+    stems = {k: v[first:last] for k, v in stems.items()}
+    premaster = premaster[first:last]
+
+    folder = project.resolve(os.path.join(RENDERS, name))
+    os.makedirs(folder, exist_ok=True)
+    audio.write(os.path.join(folder, "premaster.wav"), premaster, project.rate)
+    for stem, samples in stems.items():
+        audio.write(os.path.join(folder, f"{stem}.wav"), samples, project.rate)
+    report = {"bars": [start or 1, end or project.end_bar()], "seconds": round(len(premaster) / project.rate, 3),
+              "findings": lint_.report(findings)}
+    mastered = None
+    if do_master:
+        settings, target, ceiling = master_settings(project)
+        mastered, loud = master.master(premaster, project.rate, settings, target=target, ceiling=ceiling)
+        audio.write(os.path.join(folder, "master.wav"), mastered, project.rate, codec="pcm_s24le")
+        report["loudness"] = {"integrated": round(loud.integrated, 2), "range": round(loud.range, 2),
+                             "true_peak": round(loud.true_peak, 2)}
+    with open(os.path.join(folder, "render.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    return Render(folder, stems, premaster, mastered, report)
+

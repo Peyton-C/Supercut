@@ -1,0 +1,112 @@
+from supercut import lint, project
+
+
+def rules(doc, level=None, open_only=True):
+    found = lint.lint(project.parse(doc))
+    return [f.rule for f in found if (level is None or f.level == level) and (not open_only or f.open)]
+
+
+def test_the_base_project_is_clean(doc):
+    assert rules(doc) == []
+
+
+def test_two_low_ends_block(doc):
+    doc["placements"].append({"bus": "Bass", "source": "b", "stem": "Bass", "at": 9, "from": 9, "bars": 8})
+    assert "low-end-clash" in rules(doc, "error")
+
+
+def test_a_short_overlap_is_a_pickup_not_a_clash(doc):
+    # b's vocal ends at 49 and a's starts there; a pickup a third of a bar early is fine
+    doc["placements"][5]["at"] = 48.7
+    doc["placements"][5]["from"] = 0.7
+    assert "vocal-clash" not in rules(doc)
+
+
+def test_two_hooks_block_even_when_filtered(doc):
+    doc["placements"] += [
+        {"bus": "Other", "source": "a", "stem": "Lead", "at": 33, "from": 33, "bars": 8},
+        {"bus": "Other", "source": "b", "stem": "Bell", "at": 33, "from": 33, "bars": 8,
+         "fx": [{"type": "highpass", "hz": 400}]},
+    ]
+    assert "hook-clash" in rules(doc, "error")
+
+
+def test_collision_turns_clashes_into_warnings_a_why_answers(doc):
+    doc["tone"] = "collision"
+    doc["placements"].append({"bus": "Bass", "source": "b", "stem": "Bass", "at": 9, "from": 9, "bars": 8})
+    assert rules(doc, "error") == []
+    assert "low-end-clash" in rules(doc, "warning")
+    doc["placements"][-1]["why"] = "the two 808s fighting is the joke"
+    assert "low-end-clash" not in rules(doc)
+
+
+def test_throws_and_backing_do_not_clash(doc):
+    doc["placements"] += [
+        {"bus": "Vocal Throws", "source": "a", "stem": "Vocals", "at": 20, "from": 20, "bars": 1},
+        {"bus": "Backing", "source": "a", "stem": "Vocals", "at": 24, "from": 24, "bars": 4},
+    ]
+    assert "vocal-clash" not in rules(doc)
+
+
+def test_a_layer_from_the_other_song_warns_unless_tucked(doc):
+    layer = {"bus": "Drums", "source": "b", "stem": "Drums", "at": 17, "from": 17, "bars": 8}
+    doc["placements"].append(layer)
+    assert "layer" in rules(doc, "warning")
+    layer["fx"] = [{"type": "highpass", "hz": 300}]
+    layer["gain_db"] = -5
+    assert "layer" not in rules(doc)
+
+
+def test_ping_pong_vocals_warn(doc):
+    doc["sections"][2:3] = [
+        {"name": "Chorus 1a", "start": 33, "bars": 8, "vocal": "a", "instrumental": "a"},
+        {"name": "Chorus 1b", "start": 41, "bars": 8, "vocal": "b", "instrumental": "a"},
+    ]
+    found = [f for f in lint.lint(project.parse(doc)) if f.rule == "short-block"]
+    assert found and "8 bars" in found[0].message
+
+
+def test_a_long_fakeout_warns(doc):
+    doc["sections"][1]["vocal"] = "a"
+    assert "fakeout" in rules(doc)
+
+
+def test_sections_must_not_leave_gaps(doc):
+    doc["sections"][2]["start"] = 34
+    assert "gap" in rules(doc, "error")
+
+
+def test_no_sections_blocks(doc):
+    doc["sections"] = []
+    assert "no-roadmap" in rules(doc, "error")
+
+
+def test_a_cameo_over_three_seconds_warns(doc):
+    doc["songs"]["c"] = {"title": "Gamma", "cameo": True}
+    doc["sources"]["c"] = {"folder": "stems/c", "stems": {"Vocals": "v.wav"}, "grid": {"bpm": 120, "beat_zero": 0}}
+    cue = {"bus": "Other", "source": "c", "stem": "Vocals", "at": 30, "from": 1, "bars": 1}
+    doc["placements"].append(cue)
+    assert "cameo" not in rules(doc)
+    cue["bars"] = 2
+    assert "cameo" in rules(doc)
+
+
+def test_runtime_outside_the_range_warns(doc):
+    doc["bars"] = 120
+    assert "runtime" in rules(doc)
+
+
+def test_busy_bars_warn(doc):
+    for n in range(8):
+        doc["placements"].append({"bus": "Other", "source": "a", "stem": "Lead", "at": 17 + n * 0.5,
+                                  "from": 17, "bars": 0.25})
+    assert "busy" in rules(doc)
+
+
+def test_answered_warnings_stay_in_the_report(doc):
+    doc["sections"][1]["vocal"] = "a"
+    doc["placements"][2].update(source="a", bars=24)
+    doc["sections"][0]["why"] = "the reveal lands on the first drop"
+    report = lint.report(lint.lint(project.parse(doc)))
+    assert report["warnings"] == []
+    assert report["answered"][0]["rule"] == "fakeout"

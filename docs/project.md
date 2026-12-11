@@ -1,0 +1,74 @@
+# Project file
+A Supercut project is one JSON file per mashup, in a folder of its own. The maker edits its entries and Supercut lints and renders them, so a change is a few lines, never a new build script. Paths in it are relative to its folder unless they start with `/` or `~`.
+
+Supercut writes the file with one placement or section a line, so a diff shows what changed. Start one with `supercut new`.
+
+## Top level
+| Field | What |
+| --- | --- |
+| `schema`, `version` | `supercut.project`, 1. Supercut refuses a version it does not know |
+| `title` | `<A> x <B>` |
+| `tone` | `serious`, `deadpan` or `collision`, which sets how strict lint is |
+| `grid` | The mashup's own grid, as pcmusic writes one: `bpm`, `beat_zero`, and optionally `tempo_changes` and `markers` |
+| `bars` | The mashup's length in bars from bar 1. By default it ends with the last section or placement |
+| `rate` | 44100 by default |
+| `songs` | Each song by a short id: `title`, `artist`, and `cameo: true` for anything beyond the core pair |
+| `sources` | Stems to place from, below |
+| `sections` | The roadmap, below |
+| `buses` | The project's own buses, each folding into one of the mix chain's: `{"Rap": "Vocals"}` |
+| `placements`, `windows` | The arrangement, below |
+| `curve`, `vocal_curve` | Section volume as `[bar, dB]` keyframes, joined in straight lines. The vocal follows `curve` at an exponent of 0.6 and `vocal_curve` on top |
+| `mix` | Overrides for `pcmusic.mixchain.Settings` |
+| `master` | `target` in LUFS, `ceiling` in dBTP, and overrides for `pcmusic.master.Settings` |
+| `lint` | Overrides for lint's thresholds. See [lint.md](lint.md) |
+
+Bars count from 1 and beats from 0, as in pcmusic. Bar 2.75 is the last beat of bar 2, and the pickup before bar 1 is bar 0.
+
+## Sources
+A source is a song's stems on its own grid. It is either a stem file or a multitrack folder.
+
+| Field | What |
+| --- | --- |
+| `song` | The song's id. A source named after its song may leave it out |
+| `file` | A `.stem.mp4`. Its streams are its stems, Drums, Bass, Other and Vocals, with Mix |
+| `folder`, `stems` | A folder, and each stem as a file name or a list of names summed: `"Main Drums": ["Kick 1.wav", "Snare.wav"]` |
+| `grid` or `analysis` | The source's grid inline, or the path of pcmusic's analysis JSON for it |
+| `semitones` | A shift for every stem. Vocals keep their formants |
+| `roles` | Each stem's role. Drums, Bass, Other and Vocals default to groove, low-end, hook and vocal, and every other stem must say |
+| `like` | Another source whose files, grid and roles this one borrows, so a shifted copy is `{"like": "nip", "semitones": -3}` |
+
+A role is `groove`, `low-end`, `hook`, `pad`, `vocal` or `fx`. Lint works from roles, so set them by what a part does: NI's Other slot is often a pad, not a hook.
+
+## Sections
+Write every section before placing anything. Lint blocks a render without them.
+
+| Field | What |
+| --- | --- |
+| `name` | Intro, Verse 1, Chorus 1 |
+| `start`, `bars` | Where it starts and how long it runs. Sections run end to end from bar 1 with no gaps |
+| `vocal`, `instrumental` | The song that owns each, or null |
+| `purpose` | One line on what the section does, for reviewers |
+| `why` | The reason for a rule break the section makes |
+
+## Placements
+| Field | What |
+| --- | --- |
+| `bus` | One of the mix chain's buses, Drums, Bass, Other, Vocals, Backing, Vocal Throws and Other Throws, or the project's own |
+| `source`, `stem` | What to place |
+| `at` | The mashup bar it starts on |
+| `from`, `bars` | The source bar it is cut from, and how many bars |
+| `gain_db` | 0 by default |
+| `fade_in_ms`, `fade_out_ms` | Raised-cosine fades, 10 and 15 ms by default |
+| `fx` | Effects in order, each with a `type`: `highpass` and `lowpass` (`hz`), `bandpass` (`low`, `high`), `bell` and `shelf` (`hz`, `gain_db`), `sweep` (`start_hz`, `end_hz`), `saturate` (`drive_db`), `width` (`mid`, `side`) |
+| `throw` | A copy to a hall: `{"gain_db": -2, "bars": 0.5}` sends the last half bar. The bus is Vocal Throws for a vocal and Other Throws otherwise, or name one |
+| `repeat` | Place the same bars this many times back to back |
+| `after_windows` | Place it after the windows, so it plays through a gate |
+| `why` | The reason for a rule break, which answers lint's warning |
+
+A source at another tempo or key is stretched to fill exactly the bars given, and the result is cached under `cache/`.
+
+## Windows
+A window is a gain on buses between two mashup bars, to duck or gate them: `{"buses": ["Bass"], "start": 22.22, "end": 22.98, "gain_db": -60, "ramp_ms": 12}`. A window changes what was placed before it, so mark a hit that must play through it `after_windows`.
+
+## Renders
+`supercut render project.json v1` writes `renders/v1/`: `premaster.wav`, the four stems that sum to it, `master.wav` at 24 bits, and `render.json` with the length, lint's findings and the master's loudness. Pass `--start` and `--end` to audition a range of bars, which is not mastered unless asked.
