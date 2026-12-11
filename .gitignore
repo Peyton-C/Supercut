@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+/build/
+/.build/
+/.swiftpm/
+
+# Notes Folder
+notes/
+
+# Editor and AI Stuff
+.claude/settings.local.json
+.vscode/
+.idea/
+xcuserdata/
+
+# OS files
+.DS_Store
+__MACOSX/
+Thumbs.db
+[Dd]esktop.ini
