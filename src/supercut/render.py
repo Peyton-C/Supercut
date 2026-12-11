@@ -106,6 +106,52 @@ def effect(fx: list[dict]):
     return run
 
 
+def automation(project: Project, curve: dict | None, at: float):
+    """A placement's gain curve as an effect on its cut, which starts at mashup bar `at`."""
+    if curve is None:
+        return None
+    grid = Grid.from_dict(project.grid)
+    rate = project.rate
+
+    def sample(bar):
+        return float(grid.time_at((bar - 1) * grid.beats_per_bar)) * rate
+
+    origin = sample(at)
+
+    def run(samples, _rate):
+        n = len(samples)
+        if "points" in curve:
+            xs = [sample(bar) - origin for bar, _ in curve["points"]]
+            db = np.interp(np.arange(n, dtype=np.float64), xs, [d for _, d in curve["points"]])
+        else:
+            db = np.zeros(n)
+            for bar, value in curve["steps"]:
+                db[max(0, int(round(sample(bar) - origin))):] = value
+            gain = 10 ** (db / 20)
+            size = int(curve["smooth_ms"] * 0.001 * rate)
+            if size > 1:
+                # Centred, with the ends held, so a step lands on its bar line
+                padded = np.pad(gain, size, mode="edge")
+                gain = np.convolve(padded, np.ones(size) / size, "same")[size:-size]
+            return (samples * gain[:, None]).astype(np.float32)
+        return (samples * (10 ** (db / 20))[:, None]).astype(np.float32)
+
+    return run
+
+
+def _chain(*steps):
+    steps = [s for s in steps if s is not None]
+    if not steps:
+        return None
+
+    def run(samples, rate):
+        for step in steps:
+            samples = step(samples, rate)
+        return samples
+
+    return run
+
+
 def _options(p: Placement) -> dict:
     options = {"gain_db": p.gain_db, "effect": effect(p.fx)}
     if p.fade_in_ms is not None:
@@ -120,14 +166,20 @@ def _throw_bus(project: Project, p: Placement) -> str:
 
 
 def _place(project: Project, arrangement: arrange.Arrangement, p: Placement) -> None:
-    options = _options(p)
-    arrangement.loop(p.bus, p.source, p.stem, p.at, p.start, p.bars, p.repeat, **options)
-    if p.throw is not None:
-        # A throw sends the placement's tail, or the bars it names, to a hall
-        bars = min(p.throw.get("bars", p.bars), p.bars)
-        offset = p.bars - bars
-        options = {**options, "gain_db": p.gain_db + p.throw.get("gain_db", 0.0)}
-        arrangement.place(_throw_bus(project, p), p.source, p.stem, p.at + offset, p.start + offset, bars, **options)
+    base = _options(p)
+    for r in range(p.repeat):
+        at = p.at + r * p.bars
+        # The curve is in mashup bars, so each repeat reads its own stretch of it
+        options = {**base, "effect": _chain(base["effect"], automation(project, p.gain_curve, at))}
+        arrangement.place(p.bus, p.source, p.stem, at, p.start, p.bars, **options)
+        if p.throw is not None:
+            # A throw sends the placement's tail, or the bars it names, to a hall
+            bars = min(p.throw.get("bars", p.bars), p.bars)
+            offset = p.bars - bars
+            throw = {**base, "gain_db": p.gain_db + p.throw.get("gain_db", 0.0),
+                     "effect": _chain(base["effect"], automation(project, p.gain_curve, at + offset))}
+            arrangement.place(_throw_bus(project, p), p.source, p.stem, at + offset, p.start + offset, bars,
+                              **throw)
 
 
 def arrangement(project: Project, start: float | None = None, end: float | None = None) -> arrange.Arrangement:

@@ -18,7 +18,7 @@ Lint works from each stem's role, never its bus or its filters, so a high-passed
 | `third-song` | Warning | More than two songs not marked as cameos |
 | `cameo` | Warning | A cameo over 3 s, or under `deadpan` any cameo outside the first and last 8 bars |
 | `runtime` | Warning | Outside 2:30 to 3:30. Answer it with `lint.runtime_why` |
-| `busy` | Warning | More than 6 placements under a bar long in an 8-bar stretch |
+| `busy` | Warning | More than 6 cuts under a bar long in an 8-bar stretch, a hit cut from several stems at once counting as one |
 
 ## Tone
 `serious` and `deadpan` hold the clashes as errors. `collision` is for mashups where the clash is the joke: clashes become warnings, each answered by its own `why`, and the listener is asked whether it lands.

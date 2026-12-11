@@ -106,6 +106,7 @@ class Placement:
     fade_in_ms: float | None = None
     fade_out_ms: float | None = None
     fx: list[dict] = field(default_factory=list)
+    gain_curve: dict | None = None
     throw: dict | None = None
     repeat: int = 1
     after_windows: bool = False
@@ -250,6 +251,26 @@ def _fx(r: _Reader, value, path: str) -> list[dict]:
     return out
 
 
+def _gain_curve(r: _Reader, value, path: str) -> dict | None:
+    """Automation on one placement, in mashup bars: `steps` held from each bar to the
+    next and smoothed over `smooth_ms`, as the builds set a section's vocal level, or
+    `points` joined in straight lines of dB, for a ramp."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or len({"steps", "points"} & set(value)) != 1:
+        r.fail(path, "must hold either steps or points, as [bar, dB] pairs")
+        return None
+    r.unknown(value, {"steps", "points", "smooth_ms"}, path)
+    kind = "steps" if "steps" in value else "points"
+    pairs = _keyframes(r, value[kind], f"{path}.{kind}")
+    if not pairs:
+        r.fail(f"{path}.{kind}", "needs at least one [bar, dB]")
+    smooth = r.get(value, "smooth_ms", path, float, default=0.0)
+    if kind == "points" and smooth:
+        r.fail(f"{path}.smooth_ms", "only smooths steps")
+    return {kind: sorted(pairs), "smooth_ms": smooth}
+
+
 def parse(doc: dict, path: str | None = None) -> Project:
     """A Project from the JSON document, or a ProjectError listing every problem."""
     r = _Reader()
@@ -379,7 +400,7 @@ def parse(doc: dict, path: str | None = None) -> Project:
             r.fail(p, "must be an object")
             continue
         r.unknown(s, {"bus", "source", "stem", "at", "from", "bars", "gain_db", "fade_in_ms", "fade_out_ms",
-                      "fx", "throw", "repeat", "after_windows", "why"}, p)
+                      "fx", "gain_curve", "throw", "repeat", "after_windows", "why"}, p)
         placement = Placement(
             index=i, bus=r.get(s, "bus", p, str, required=True, default=""),
             source=r.get(s, "source", p, str, required=True, default=""),
@@ -389,7 +410,8 @@ def parse(doc: dict, path: str | None = None) -> Project:
             bars=r.get(s, "bars", p, float, required=True, default=1.0),
             gain_db=r.get(s, "gain_db", p, float, default=0.0),
             fade_in_ms=r.get(s, "fade_in_ms", p, float), fade_out_ms=r.get(s, "fade_out_ms", p, float),
-            fx=_fx(r, s.get("fx"), f"{p}.fx"), throw=r.get(s, "throw", p, dict),
+            fx=_fx(r, s.get("fx"), f"{p}.fx"), gain_curve=_gain_curve(r, s.get("gain_curve"), f"{p}.gain_curve"),
+            throw=r.get(s, "throw", p, dict),
             repeat=r.get(s, "repeat", p, int, default=1),
             after_windows=r.get(s, "after_windows", p, bool, default=False), why=r.get(s, "why", p, str))
         if placement.bus and placement.bus not in all_buses:

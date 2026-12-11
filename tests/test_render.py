@@ -79,3 +79,24 @@ def test_a_window_spares_hits_placed_after_it(doc, on_disk):
     project.save(str(on_disk), doc)
     hit = render.render(project.load(str(on_disk)), "g2", start=9, end=12, do_master=False)
     assert np.abs(hit.stems["Bass"][int(2.2 * RATE):int(2.8 * RATE)]).max() > 0.01
+
+
+@needs_ffmpeg
+def test_a_gain_curve_steps_in_mashup_bars(doc, on_disk):
+    # Bass alone, stepping to -12 dB at bar 3
+    doc["placements"] = [{"bus": "Bass", "source": "a", "stem": "Bass", "at": 2, "from": 2, "bars": 3,
+                          "gain_curve": {"steps": [[3, -12]], "smooth_ms": 50}}]
+    doc["mix"] = {"duck_db": 0.0}
+    project.save(str(on_disk), doc)
+    p = project.load(str(on_disk))
+    buses = render.arrangement(p).render()
+    bass = buses["Bass"]
+    before = np.abs(bass[int(3.0 * RATE):int(3.9 * RATE)]).max()
+    after = np.abs(bass[int(4.1 * RATE):int(5.0 * RATE)]).max()
+    assert 20 * np.log10(after / before) == pytest.approx(-12, abs=0.2)
+
+
+def test_a_gain_curve_holds_steps_or_points(doc):
+    doc["placements"][0]["gain_curve"] = {"steps": [[3, -1]], "points": [[1, 0]]}
+    with pytest.raises(project.ProjectError, match="gain_curve"):
+        project.parse(doc)

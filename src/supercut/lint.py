@@ -237,9 +237,11 @@ def _shape(project: Project, s: dict, out: list[Finding]) -> None:
     bar = 1.0
     while bar < end:
         inside = [p for p in short if bar <= p.at < bar + 8]
-        if len(inside) > s["busy_per_8"]:
+        # One hit cut from several stems at once is one event, not several
+        events = {round(p.at, 3) for p in inside}
+        if len(events) > s["busy_per_8"]:
             out.append(Finding("busy", "warning",
-                               f"{len(inside)} placements under a bar in bars {bar:g}–{bar + 7:g}",
+                               f"{len(events)} cuts under a bar in bars {bar:g}–{bar + 7:g}",
                                bar, bar + 8, tuple(p.index for p in inside), why=_why(*inside)))
         bar += 8
 

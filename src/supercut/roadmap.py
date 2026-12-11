@@ -11,6 +11,9 @@ from pcmusic.grid import Grid
 from .lint import Finding
 from .project import Project
 
+# Findings about the whole mashup, which belong to no one section
+WHOLE = ("runtime", "third-song")
+
 
 def _clock(seconds: float) -> str:
     seconds = max(0.0, seconds)
@@ -30,7 +33,7 @@ def rows(project: Project, findings: list[Finding] | None = None) -> list[dict]:
     out = []
     for section in sorted(project.sections, key=lambda s: s.start):
         breaks = [f"{f.rule}: {f.why}" for f in findings or ()
-                  if f.why and section.start <= f.start < section.end]
+                  if f.why and f.rule not in WHOLE and section.start <= f.start < section.end]
         if section.why:
             breaks.insert(0, section.why)
         out.append({"section": section.name, "bars": [section.start, section.end - section.start],
@@ -53,4 +56,7 @@ def markdown(project: Project, findings: list[Finding] | None = None) -> str:
         cells = [row["section"], bars, time, row["vocal"] or "none", row["instrumental"] or "none",
                  row["purpose"] or "", "; ".join(row["breaks"])]
         lines.append("| " + " | ".join(c.replace("|", "/") for c in cells) + " |")
+    whole = [f"{f.rule}: {f.why}" for f in findings or () if f.why and f.rule in WHOLE]
+    if whole:
+        lines += ["", "Whole mashup: " + "; ".join(whole)]
     return "\n".join(lines) + "\n"

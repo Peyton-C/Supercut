@@ -60,6 +60,7 @@ Write every section before placing anything. Lint blocks a render without them.
 | `gain_db` | 0 by default |
 | `fade_in_ms`, `fade_out_ms` | Raised-cosine fades, 10 and 15 ms by default |
 | `fx` | Effects in order, each with a `type`: `highpass` and `lowpass` (`hz`), `bandpass` (`low`, `high`), `bell` and `shelf` (`hz`, `gain_db`), `sweep` (`start_hz`, `end_hz`), `saturate` (`drive_db`), `width` (`mid`, `side`) |
+| `gain_curve` | Automation in mashup bars: `{"steps": [[5, 3.2], [13, 1.8]], "smooth_ms": 120}` holds each level from its bar to the next, as section levels are set, and `{"points": [[69, -60], [70, 0]]}` joins dB in straight lines, for a ramp |
 | `throw` | A copy to a hall: `{"gain_db": -2, "bars": 0.5}` sends the last half bar. The bus is Vocal Throws for a vocal and Other Throws otherwise, or name one |
 | `repeat` | Place the same bars this many times back to back |
 | `after_windows` | Place it after the windows, so it plays through a gate |

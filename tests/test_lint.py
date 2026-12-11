@@ -103,6 +103,14 @@ def test_busy_bars_warn(doc):
     assert "busy" in rules(doc)
 
 
+def test_one_hit_cut_from_several_stems_is_one_event(doc):
+    for n in range(4):
+        for stem in ("Drums", "Bass"):
+            doc["placements"].append({"bus": "Drums", "source": "a", "stem": stem, "at": 17 + n,
+                                      "from": 17, "bars": 0.25})
+    assert "busy" not in rules(doc)
+
+
 def test_answered_warnings_stay_in_the_report(doc):
     doc["sections"][1]["vocal"] = "a"
     doc["placements"][2].update(source="a", bars=24)
