@@ -73,6 +73,8 @@ Supercut keeps only what is specific to mashups. Generic audio work lives in pcm
 | `src/supercut/review.py` | Reviewer packets, their flags, the maker's answers, and approval by setup |
 | `src/supercut/export.py` | An approved render's deliverables, its stem file made by bejeweled in its own environment |
 | `src/supercut/cli.py` | The `supercut` command |
+| `src/supercut/mcp.py` | The MCP server the maker uses, spoken by hand over stdio as Crystalize does |
+| `opencode/` | The reviewer subagents and the config block for opencode-audio |
 
 Supercut adds pcmusic as an editable path dependency, `uv add --editable ../pcmusic_libs`, with the `grid` extra when it tracks beats. bejeweled writes the `.stem.mp4`, and the two share pcmusic's `StemSet`.
 

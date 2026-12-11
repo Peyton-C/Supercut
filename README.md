@@ -11,7 +11,24 @@ uv sync
 uv run pytest
 ```
 
-## Use
+## opencode-audio
+Supercut runs in opencode-audio. Add its MCP server to `opencode.json`, with the path of this checkout:
+
+```json
+{"mcp": {"servers": {"supercut": {"type": "local", "command": ["uv", "run", "--project", "/path/to/Supercut", "--quiet", "supercut", "mcp"]}}}}
+```
+
+Link the reviewer subagents, one per model, into opencode-audio's agents folder:
+
+```sh
+ln -s /path/to/Supercut/opencode/agents/supercut-*.md ~/.config/opencode/agents/
+```
+
+For a first mashup, start a session with Gemini 4 Neon as the maker, run the `make_mashup` prompt with the path of a new project file and a brief naming the two songs, and follow it. [docs/mcp.md](docs/mcp.md) has the tools and the reviewers' models.
+
+## Command line
+The same steps by hand:
+
 ```
 uv run supercut new mashup/project.json --title "Alpha x Beta" --song a=Alpha --song b=Beta --bpm 120
 uv run supercut check mashup/project.json
@@ -29,6 +46,7 @@ uv run supercut export mashup/project.json v1
 
 | Doc | What |
 | --- | --- |
+| [docs/mcp.md](docs/mcp.md) | The MCP server, its tools and the reviewer subagents |
 | [docs/project.md](docs/project.md) | The project file: songs, sources, sections, placements, windows |
 | [docs/lint.md](docs/lint.md) | The rules a project is checked against |
 | [docs/review.md](docs/review.md) | The setups, the reviewers' packets, flags and approval |

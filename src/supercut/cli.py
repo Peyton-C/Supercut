@@ -109,6 +109,11 @@ def _approve(project, args):
     return review_.approve(project, args.render)
 
 
+def cmd_mcp(args) -> int:
+    from . import mcp
+    return mcp.main()
+
+
 def cmd_new(args) -> int:
     songs = {}
     for spec in args.song:
@@ -195,6 +200,9 @@ def main(argv=None) -> int:
     p.add_argument("project")
     p.add_argument("render")
     p.set_defaults(run=_review(_approve))
+
+    p = sub.add_parser("mcp", help="run the MCP server for opencode-audio, over stdin and stdout")
+    p.set_defaults(run=cmd_mcp)
 
     args = parser.parse_args(argv)
     return args.run(args)

@@ -1,0 +1,106 @@
+"""The MCP server's protocol and tools, spoken to over in-memory streams."""
+import io
+import json
+
+import pytest
+
+from supercut import mcp, project
+from conftest import needs_ffmpeg
+
+
+def talk(*messages):
+    """Each message's reply, by id, after the server has read them all."""
+    lines = [json.dumps({"jsonrpc": "2.0", "id": i, **m}) for i, m in enumerate(messages, 1)]
+    out = io.BytesIO()
+    mcp.Server(io.StringIO("\n".join(lines) + "\n"), out).run()
+    replies = {r["id"]: r for r in map(json.loads, out.getvalue().decode().splitlines())}
+    return [replies[i] for i in range(1, len(messages) + 1)]
+
+
+def call(tool, **arguments):
+    reply = talk({"method": "tools/call", "params": {"name": tool, "arguments": arguments}})[0]["result"]
+    text = reply["content"][0]["text"]
+    try:
+        return json.loads(text), reply["isError"]
+    except ValueError:
+        return text, reply["isError"]
+
+
+def test_it_introduces_itself_and_lists_its_tools():
+    init, tools, prompts = talk({"method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                                {"method": "tools/list"}, {"method": "prompts/list"})
+    assert init["result"]["protocolVersion"] == "2025-06-18"
+    assert init["result"]["serverInfo"]["name"] == "supercut"
+    assert "which song a sound comes from" in init["result"]["instructions"]
+    names = [t["name"] for t in tools["result"]["tools"]]
+    assert {"check", "render", "review_packet", "record_review", "answer_flag", "approve", "export"} <= set(names)
+    assert all("project" in t["inputSchema"]["required"] for t in tools["result"]["tools"])
+    assert [p["name"] for p in prompts["result"]["prompts"]] == ["make_mashup"]
+
+
+def test_an_unknown_method_or_argument_is_refused(doc, tmp_path):
+    assert talk({"method": "resources/list"})[0]["error"]["code"] == -32601
+    text, failed = call("check", project=str(tmp_path / "p.json"), verbose=True)
+    assert failed and "check has no argument verbose" in text
+    text, failed = call("render", project=str(tmp_path / "p.json"))
+    assert failed and text == "render needs name"
+
+
+def test_a_new_project_is_written_once(tmp_path):
+    path = str(tmp_path / "mashup" / "project.json")
+    made, failed = call("new_project", project=path, title="Alpha x Beta", songs={"a": {"title": "Alpha"}, "b": "Beta"},
+                        bpm=120, setup=4)
+    assert not failed and made["setup"] == 4
+    p = project.load(path)
+    assert p.songs["b"].title == "Beta" and p.raw["setup"] == 4
+    text, failed = call("new_project", project=path, title="Alpha x Beta", songs={"a": "Alpha"}, bpm=120)
+    assert failed and "is there already" in text
+
+
+def test_problems_come_back_as_the_project_file_names_them(doc, tmp_path):
+    path = tmp_path / "project.json"
+    project.save(str(path), {**doc, "tone": "silly"})
+    found, failed = call("check", project=str(path))
+    assert failed and any(p.startswith("tone") for p in found["problems"])
+
+
+def test_the_steps_follow_the_setup(doc, tmp_path):
+    path = tmp_path / "project.json"
+    project.save(str(path), {**doc, "setup": 4})
+    reply = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}})[0]
+    text = reply["result"]["messages"][0]["content"]["text"]
+    assert "setup 4" in text and "structure packet for the plan" in text and "supercut-listener" in text
+    project.save(str(path), {**doc, "setup": 1})
+    reply = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}})[0]
+    text = reply["result"]["messages"][0]["content"]["text"]
+    assert "supercut-listener" not in text and "export" in text
+    assert talk({"method": "prompts/get", "params": {"name": "make_mashup"}})[0]["error"]["message"] == "make_mashup needs project"
+
+
+def test_a_plan_review_through_the_tools(doc, tmp_path):
+    path = str(tmp_path / "project.json")
+    project.save(path, {**doc, "setup": 5})
+    blocked, failed = call("render", project=path, name="a1", start=1, end=2)
+    assert failed and "reviews the plan's structure" in blocked
+    packet, _ = call("review_packet", project=path, target="plan", kind="structure")
+    assert packet["hand_to"] == ["supercut-structure-opus", "supercut-structure-astra"] and packet["ask"].startswith("Read ")
+    reply = 'Fine.\n```json\n{"verdict": "ready", "flags": [{"bars": [9, 32], "priority": 2, "issue": "a long verse"}]}\n```'
+    recorded, _ = call("record_review", project=path, target="plan", kind="structure", reply=reply, reviewer="astra")
+    assert recorded["flags"][0]["id"] == "F1" and recorded["flags"][0]["bar"] == 9
+    answered, _ = call("answer_flag", project=path, target="plan", kind="structure", flag="F1", decision="reject",
+                       why="Beta's verse runs that long")
+    assert answered == {"flag": "F1", "decision": "reject", "why": "Beta's verse runs that long"}
+    status, _ = call("review_status", project=path)
+    assert status == {"setup": 5, "needs": ["structure", "listen"], "plan_passed": True}
+
+
+@needs_ffmpeg
+def test_a_source_by_bar(rendered):
+    path, doc = rendered
+    project.save(str(path), doc)
+    found, failed = call("source", project=str(path), source="b", start=2, end=4)
+    assert not failed and found["song"] == "Beta"
+    assert found["columns"][:2] == ["bar", "start"] and [r[0] for r in found["rows"]] == [2, 3]
+    assert found["roles"]["Vocals"] == "vocal"
+    # Noise on every beat: each stem sounds in every bar
+    assert all(level > -50 for row in found["rows"] for level in row[2:])
