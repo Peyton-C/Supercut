@@ -21,8 +21,8 @@ ROLES = ("groove", "low-end", "hook", "pad", "vocal", "fx")
 TONES = ("serious", "deadpan", "collision")
 
 # pcmusic.mixchain's buses. A project may add its own, each folding into one of these.
-BUSES = ("Drums", "Bass", "Other", "Vocals", "Backing", "Vocal Throws", "Other Throws")
-THROW_BUSES = ("Vocal Throws", "Other Throws")
+BUSES = ("Drums", "Bass", "Other", "Vocals", "Backing", "Vocal Throws", "Other Throws", "Drum Throws")
+THROW_BUSES = ("Vocal Throws", "Other Throws", "Drum Throws")
 
 # NI's slots have an obvious role. Any other stem name must declare one, since a guess
 # from a name like "Loop" or "Sample" would let a clash past lint.

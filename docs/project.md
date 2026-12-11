@@ -53,7 +53,7 @@ Write every section before placing anything. Lint blocks a render without them.
 ## Placements
 | Field | What |
 | --- | --- |
-| `bus` | One of the mix chain's buses, Drums, Bass, Other, Vocals, Backing, Vocal Throws and Other Throws, or the project's own |
+| `bus` | One of the mix chain's buses, Drums, Bass, Other, Vocals, Backing, Vocal Throws, Other Throws and Drum Throws, or the project's own |
 | `source`, `stem` | What to place |
 | `at` | The mashup bar it starts on |
 | `from`, `bars` | The source bar it is cut from, and how many bars |
@@ -61,7 +61,7 @@ Write every section before placing anything. Lint blocks a render without them.
 | `fade_in_ms`, `fade_out_ms` | Raised-cosine fades, 10 and 15 ms by default |
 | `fx` | Effects in order, each with a `type`: `highpass` and `lowpass` (`hz`), `bandpass` (`low`, `high`), `bell` and `shelf` (`hz`, `gain_db`), `sweep` (`start_hz`, `end_hz`), `saturate` (`drive_db`), `width` (`mid`, `side`) |
 | `gain_curve` | Automation in mashup bars: `{"steps": [[5, 3.2], [13, 1.8]], "smooth_ms": 120}` holds each level from its bar to the next, as section levels are set, and `{"points": [[69, -60], [70, 0]]}` joins dB in straight lines, for a ramp |
-| `throw` | A copy to a hall: `{"gain_db": -2, "bars": 0.5}` sends the last half bar. The bus is Vocal Throws for a vocal and Other Throws otherwise, or name one |
+| `throw` | A copy to a hall: `{"gain_db": -2, "bars": 0.5}` sends the last half bar. The bus is Vocal Throws for a vocal, Drum Throws for a groove or low end, and Other Throws otherwise, or name one |
 | `repeat` | Place the same bars this many times back to back |
 | `after_windows` | Place it after the windows, so it plays through a gate |
 | `why` | The reason for a rule break, which answers lint's warning |

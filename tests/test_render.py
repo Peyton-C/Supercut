@@ -100,3 +100,12 @@ def test_a_gain_curve_holds_steps_or_points(doc):
     doc["placements"][0]["gain_curve"] = {"steps": [[3, -1]], "points": [[1, 0]]}
     with pytest.raises(project.ProjectError, match="gain_curve"):
         project.parse(doc)
+
+
+@needs_ffmpeg
+def test_a_drum_throw_rings_in_the_drums(doc, on_disk):
+    doc["placements"] = [{"bus": "Drums", "source": "a", "stem": "Drums", "at": 2, "from": 2, "bars": 0.25,
+                          "throw": {"gain_db": 0}}]
+    project.save(str(on_disk), doc)
+    buses = render.arrangement(project.load(str(on_disk))).render()
+    assert "Drum Throws" in buses and "Other Throws" not in buses

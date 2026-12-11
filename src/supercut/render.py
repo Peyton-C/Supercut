@@ -161,8 +161,12 @@ def _options(p: Placement) -> dict:
     return options
 
 
+# A throw's hall stays in the stem its part came from
+THROW_BY_ROLE = {"vocal": "Vocal Throws", "groove": "Drum Throws", "low-end": "Drum Throws"}
+
+
 def _throw_bus(project: Project, p: Placement) -> str:
-    return p.throw.get("bus") or ("Vocal Throws" if project.role_of(p) == "vocal" else "Other Throws")
+    return p.throw.get("bus") or THROW_BY_ROLE.get(project.role_of(p), "Other Throws")
 
 
 def _place(project: Project, arrangement: arrange.Arrangement, p: Placement) -> None:
