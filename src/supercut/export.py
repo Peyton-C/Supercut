@@ -1,0 +1,189 @@
+"""Export: an approved render written out as the four deliverables.
+
+| Deliverable | Where, under the music folder |
+| --- | --- |
+| The master, 24-bit | `<title> (Mashup).wav` |
+| The master as MP3, 320 kbps, ID3v2.3 | `<title> (Mashup).mp3` |
+| Mix.wav (24-bit) and the four stems (32-bit float), locked to the master | `Mashup Stems/<title> (Mashup)/` |
+| The NI stem file, built by bejeweled | `Stereo Stems/Mashups/<title> (Mashup).stem.mp4` |
+
+Every pre-Supercut build wrote these into ~/Music on every run (vroom_industry/build_v4.py),
+and export_rawm_prb.py exec()'d another script's source to rebuild its stems. Here only
+export writes the music folder, only from a render the review has approved and that the
+current project file made, and everything is written and checked in the render's folder
+first, so a failure leaves the library as it was.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+
+from pcmusic import audio, ffmpeg, master, mixchain
+from pcmusic import key as keys
+
+from .project import Project
+from .render import RENDERS
+
+STEMS = mixchain.STEMS
+UNSAFE = set('/\\:*?"<>|')
+
+# bejeweled runs in its own environment, so Supercut carries none of its dependencies.
+# This is MASHUP_NOTES.md section 4.E's call, with the comment bejeweled's own sources write.
+BEJEWELED_JOB = r"""
+import json, sys
+from bejeweled import __version__, config, jobs
+from bejeweled.stems import Stem, StemSet
+job = json.loads(sys.argv[1])
+cfg = config.load()
+s = StemSet(title=job["title"], artist=job["artist"], album=job["album"], year=job["year"], bpm=job["bpm"],
+            key=job["key"], genre=job["genre"], master=job["master"], source="supercut",
+            stems=[Stem(name, path) for name, path in job["stems"]])
+if cfg.get("metadata", {}).get("write_comment", True):
+    s.comment = s.describe_source(__version__)
+jobs.write_ni(s, job["out"], cfg, find_cover=False)
+print(json.dumps({"bejeweled": __version__, "comment": s.comment}))
+"""
+
+
+class ExportError(RuntimeError):
+    pass
+
+
+@dataclass
+class Paths:
+    wav: str
+    mp3: str
+    stems: str
+    stem_file: str
+
+    def existing(self) -> list[str]:
+        return [p for p in (self.wav, self.mp3, self.stems, self.stem_file) if os.path.exists(p)]
+
+
+def music_folder(explicit: str | None = None) -> str:
+    return os.path.expanduser(explicit or os.environ.get("SUPERCUT_MUSIC") or "~/Music")
+
+
+def bejeweled_folder(explicit: str | None = None) -> str:
+    """bejeweled's checkout: SUPERCUT_BEJEWELED, or beside Supercut's own."""
+    found = explicit or os.environ.get("SUPERCUT_BEJEWELED")
+    if not found:
+        found = os.path.join(os.path.dirname(__file__), "..", "..", "..", "bejeweled")
+    found = os.path.abspath(os.path.expanduser(found))
+    if not os.path.exists(os.path.join(found, "pyproject.toml")):
+        raise ExportError(f"no bejeweled checkout at {found}; set SUPERCUT_BEJEWELED")
+    return found
+
+
+def name(project: Project) -> str:
+    if UNSAFE & set(project.title):
+        raise ExportError(f"the title {project.title!r} has a character a file name cannot")
+    return f"{project.title} (Mashup)"
+
+
+def paths(project: Project, music: str) -> Paths:
+    title = name(project)
+    return Paths(os.path.join(music, f"{title}.wav"), os.path.join(music, f"{title}.mp3"),
+                 os.path.join(music, "Mashup Stems", title),
+                 os.path.join(music, "Stereo Stems", "Mashups", f"{title}.stem.mp4"))
+
+
+def tags(project: Project) -> dict:
+    """The deliverables' tags. The key must be given: pcmusic finds under 80% of keys
+    right, and a wrong one misleads every DJ program that reads it."""
+    settings = project.export
+    if not settings.get("key"):
+        raise ExportError("export.key is needed, as Abm or C#; check it by ear or against the sources' keys")
+    key = keys.parse_key(settings["key"]).name
+    artists = [s.artist for s in project.songs.values() if s.artist and not s.cameo]
+    return {"title": name(project), "artist": settings.get("artist") or project.artist or " & ".join(artists) or None,
+            "album": settings.get("album", "Mashups"), "year": str(settings.get("year", datetime.date.today().year)),
+            "genre": settings.get("genre", "Mashup"), "bpm": float(project.grid["bpm"]), "key": key}
+
+
+def check(project: Project, render: str, music: str, replace: bool = False) -> tuple[str, dict]:
+    """Why the render may not be exported yet, raised; else its folder and its report."""
+    folder = project.resolve(os.path.join(RENDERS, render))
+    report_path = os.path.join(folder, "render.json")
+    if not os.path.exists(report_path):
+        raise ExportError(f"no render {render!r}; render it first")
+    with open(report_path, encoding="utf-8") as f:
+        report = json.load(f)
+    if report.get("partial") or not os.path.exists(os.path.join(folder, "master.wav")):
+        raise ExportError(f"{render!r} is an audition or was not mastered; export takes a full render")
+    if project.approved != render:
+        raise ExportError(f"{render!r} has not passed review; set \"approved\": {json.dumps(render)} once it has")
+    if report.get("project_sha256") != project.digest():
+        raise ExportError(f"the project file has changed since {render!r} was rendered; render it again")
+    tags(project)
+    existing = paths(project, music).existing()
+    if existing and not replace:
+        raise ExportError("already in the music folder, pass replace to write over them: " + ", ".join(existing))
+    return folder, report
+
+
+def _bejeweled(folder: str, *args: str) -> str:
+    done = subprocess.run(["uv", "run", "--project", folder, "--quiet", *args], capture_output=True, text=True)
+    if done.returncode:
+        raise ExportError(f"bejeweled failed: {done.stderr.strip() or done.stdout.strip()}")
+    return done.stdout
+
+
+def export(project: Project, render: str, *, music: str | None = None, bejeweled: str | None = None,
+           replace: bool = False) -> dict:
+    """Write the deliverables of an approved render, and return what was written and checked."""
+    music = music_folder(music)
+    folder, _ = check(project, render, music, replace)
+    meta = tags(project)
+    where = paths(project, music)
+    bejeweled = bejeweled_folder(bejeweled)
+    rate = project.rate
+
+    stage = os.path.join(folder, "export")
+    shutil.rmtree(stage, ignore_errors=True)
+    stems_dir = os.path.join(stage, "stems")
+    os.makedirs(stems_dir)
+
+    # Stems that sum to the master, not to the mix before it
+    mastered = audio.read(os.path.join(folder, "master.wav"), rate=rate)
+    stems = {s: audio.read(os.path.join(folder, f"{s}.wav"), rate=rate) for s in STEMS}
+    locked, lock = master.lock_stems(stems, mastered, rate)
+    if abs(lock["difference"]) > 0.1 or lock["remaining_lag"] != 0:
+        raise ExportError(f"the stems do not sum to the master: {lock}")
+    shutil.copyfile(os.path.join(folder, "master.wav"), os.path.join(stems_dir, "Mix.wav"))
+    for s in STEMS:
+        audio.write(os.path.join(stems_dir, f"{s}.wav"), locked[s], rate)
+
+    mp3 = os.path.join(stage, "master.mp3")
+    ffmpeg.run(["-y", "-i", os.path.join(folder, "master.wav"), "-c:a", "libmp3lame", "-b:a", "320k",
+                "-id3v2_version", "3", "-metadata", f"title={meta['title']}", "-metadata", f"artist={meta['artist']}",
+                "-metadata", f"album={meta['album']}", "-metadata", f"date={meta['year']}",
+                "-metadata", f"genre={meta['genre']}", "-metadata", f"TBPM={meta['bpm']:g}",
+                "-metadata", f"TKEY={meta['key']}", mp3])
+
+    stem_file = os.path.join(stage, "master.stem.mp4")
+    job = {**meta, "master": os.path.join(stems_dir, "Mix.wav"), "out": stem_file,
+           "stems": [[s, os.path.join(stems_dir, f"{s}.wav")] for s in STEMS]}
+    made = json.loads(_bejeweled(bejeweled, "python", "-I", "-c", BEJEWELED_JOB, json.dumps(job)).strip().splitlines()[-1])
+    info = _bejeweled(bejeweled, "bejeweled", "info", stem_file)
+
+    # Everything is made and checked; now the music folder
+    os.makedirs(os.path.dirname(where.stem_file), exist_ok=True)
+    if os.path.exists(where.stems):
+        shutil.rmtree(where.stems)
+    shutil.copytree(stems_dir, where.stems)
+    shutil.copyfile(os.path.join(folder, "master.wav"), where.wav)
+    shutil.copyfile(mp3, where.mp3)
+    shutil.copyfile(stem_file, where.stem_file)
+    shutil.rmtree(stage)
+
+    report = {"render": render, "tags": meta, "lock": lock, "bejeweled": made,
+              "written": {"wav": where.wav, "mp3": where.mp3, "stems": where.stems, "stem_file": where.stem_file},
+              "stem_file_info": info.strip().replace(stem_file, where.stem_file)}
+    with open(os.path.join(folder, "export.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    return report

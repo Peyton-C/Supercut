@@ -283,7 +283,8 @@ def render(project: Project, name: str, *, start: float | None = None, end: floa
     audio.write(os.path.join(folder, "premaster.wav"), premaster, project.rate)
     for stem, samples in stems.items():
         audio.write(os.path.join(folder, f"{stem}.wav"), samples, project.rate)
-    report = {"bars": [start or 1, end or project.end_bar()], "seconds": round(len(premaster) / project.rate, 3),
+    report = {"project_sha256": project.digest(), "partial": partial,
+              "bars": [start or 1, end or project.end_bar()], "seconds": round(len(premaster) / project.rate, 3),
               "findings": lint_.report(findings)}
     mastered = None
     if do_master:

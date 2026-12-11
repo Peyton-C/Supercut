@@ -5,6 +5,7 @@ import argparse
 import json
 import sys
 
+from . import export as export_
 from . import lint as lint_
 from . import project as project_
 from . import render as render_
@@ -47,6 +48,17 @@ def cmd_render(args) -> int:
     return 0
 
 
+def cmd_export(args) -> int:
+    project = _load(args.project)
+    try:
+        report = export_.export(project, args.render, music=args.music, replace=args.replace)
+    except export_.ExportError as e:
+        print(json.dumps({"not_exported": str(e)}, indent=2, ensure_ascii=False))
+        return 1
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_new(args) -> int:
     songs = {}
     for spec in args.song:
@@ -86,6 +98,13 @@ def main(argv=None) -> int:
     p.add_argument("--end", type=float, help="bar to stop before")
     p.add_argument("--no-master", action="store_true")
     p.set_defaults(run=cmd_render)
+
+    p = sub.add_parser("export", help="write an approved render's deliverables to the music folder")
+    p.add_argument("project")
+    p.add_argument("render", help="the render's name, which the project's approved must name")
+    p.add_argument("--music", help="the music folder (default: $SUPERCUT_MUSIC or ~/Music)")
+    p.add_argument("--replace", action="store_true", help="write over deliverables already there")
+    p.set_defaults(run=cmd_export)
 
     args = parser.parse_args(argv)
     return args.run(args)

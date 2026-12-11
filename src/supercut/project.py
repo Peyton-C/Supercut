@@ -10,6 +10,7 @@ model can fix the entry without reading the whole file back.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -146,7 +147,13 @@ class Project:
     mix: dict = field(default_factory=dict)
     master: dict = field(default_factory=dict)
     lint: dict = field(default_factory=dict)
+    export: dict = field(default_factory=dict)
+    approved: str | None = None
     raw: dict = field(default_factory=dict)
+
+    def digest(self) -> str | None:
+        """What the project renders, as a hash, so a render can be matched to the project that made it."""
+        return self.raw.get("_sha256")
 
     @property
     def folder(self) -> str:
@@ -282,7 +289,7 @@ def parse(doc: dict, path: str | None = None) -> Project:
         r.fail("version", f"must be {VERSION}; this Supercut reads version {VERSION} only")
     r.unknown(doc, {"schema", "version", "title", "artist", "tone", "rate", "grid", "bars", "songs",
                     "sources", "sections", "buses", "placements", "windows", "curve", "vocal_curve",
-                    "mix", "master", "lint"}, "")
+                    "mix", "master", "lint", "export", "approved", "_sha256"}, "")
 
     title = r.get(doc, "title", "", str, required=True, default="")
     tone = r.get(doc, "tone", "", str, default="serious")
@@ -464,7 +471,8 @@ def parse(doc: dict, path: str | None = None) -> Project:
         rate=r.get(doc, "rate", "", int, default=44_100), bars=r.get(doc, "bars", "", float), buses=buses,
         curve=_keyframes(r, doc.get("curve"), "curve"), vocal_curve=_keyframes(r, doc.get("vocal_curve"), "vocal_curve"),
         mix=r.get(doc, "mix", "", dict, default={}) or {}, master=r.get(doc, "master", "", dict, default={}) or {},
-        lint=r.get(doc, "lint", "", dict, default={}) or {}, raw=doc)
+        lint=r.get(doc, "lint", "", dict, default={}) or {},
+        export=r.get(doc, "export", "", dict, default={}) or {}, approved=r.get(doc, "approved", "", str), raw=doc)
     if r.problems:
         raise ProjectError(r.problems)
     return project
@@ -472,11 +480,24 @@ def parse(doc: dict, path: str | None = None) -> Project:
 
 def load(path: str) -> Project:
     with open(path, encoding="utf-8") as f:
-        try:
-            doc = json.load(f)
-        except json.JSONDecodeError as e:
-            raise ProjectError([f"{path}: not JSON ({e})"]) from None
+        text = f.read()
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ProjectError([f"{path}: not JSON ({e})"]) from None
+    if isinstance(doc, dict):
+        doc["_sha256"] = sound_digest(doc)
     return parse(doc, path)
+
+
+# Fields that change no audio: approving a render or retagging it leaves the render current
+NOT_SOUND = ("approved", "export", "_sha256")
+
+
+def sound_digest(doc: dict) -> str:
+    """The SHA-256 of what the project renders, ignoring layout and the fields that change no audio."""
+    kept = {k: v for k, v in doc.items() if k not in NOT_SOUND}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def new(title: str, songs: dict, grid: dict, *, tone: str = "serious") -> dict:
@@ -488,7 +509,7 @@ def new(title: str, songs: dict, grid: dict, *, tone: str = "serious") -> dict:
 def save(path: str, doc: dict) -> None:
     """Write the document with one placement or section a line, so a diff shows what the maker changed."""
     lines = ["{"]
-    items = list(doc.items())
+    items = [(k, v) for k, v in doc.items() if k != "_sha256"]
     for n, (key, value) in enumerate(items):
         comma = "," if n < len(items) - 1 else ""
         if isinstance(value, list) and value and all(isinstance(v, (dict, list)) for v in value):

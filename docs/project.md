@@ -21,6 +21,7 @@ Supercut writes the file with one placement or section a line, so a diff shows w
 | `mix` | Overrides for `pcmusic.mixchain.Settings` |
 | `master` | `target` in LUFS, `ceiling` in dBTP, and overrides for `pcmusic.master.Settings` |
 | `lint` | Overrides for lint's thresholds. See [lint.md](lint.md) |
+| `export`, `approved` | The deliverables' tags, and the render the review passed. See [export.md](export.md) |
 
 Bars count from 1 and beats from 0, as in pcmusic. Bar 2.75 is the last beat of bar 2, and the pickup before bar 1 is bar 0.
 
