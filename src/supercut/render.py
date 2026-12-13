@@ -12,14 +12,21 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
-from pcmusic import analysis, arrange, audio, dsp, master, mixchain, stemfile
+from pcmusic import analysis, arrange, audio, dsp, master, mixchain, sampler, stemfile, stretch
+from pcmusic.drums import Hit
 from pcmusic.grid import Grid
+from pcmusic.midi import Note
 
 from . import lint as lint_
-from .project import Placement, Project, Source
+from .project import Instrument, Pattern, Placement, Project, Source
 
 CACHE = os.path.join("cache", "stretch")
 RENDERS = "renders"
+# A shot is shifted and filtered with this many seconds of its stem either side, so
+# neither rings against the cut
+SHOT_MARGIN = 0.25
+# The arrangement's name for what patterns play, which no source in a project can share
+PATTERNS = "\0patterns"
 
 
 class Blocked(RuntimeError):
@@ -190,8 +197,66 @@ def _place(project: Project, arrangement: arrange.Arrangement, p: Placement) -> 
                               **throw)
 
 
+def load_instrument(project: Project, inst: Instrument, source: arrange.Source) -> sampler.Instrument:
+    """An instrument's one-shot, cut from its source's stem."""
+    rate = project.rate
+    stem = source.stems[inst.stem]
+    first = int(round((inst.at_s - SHOT_MARGIN) * rate))
+    last = int(round((inst.at_s + inst.length_ms / 1000 + SHOT_MARGIN) * rate))
+    around = np.zeros((last - first, stem.shape[1]), np.float32)
+    lo, hi = max(0, first), min(len(stem), last)
+    if hi > lo:
+        around[lo - first:hi - first] = stem[lo:hi]
+    if source.semitones:
+        around = stretch.stretch(around, rate, semitones=source.semitones, formant=inst.stem in source.formant,
+                                 cache=project.resolve(CACHE))
+    if inst.fx:
+        around = effect(inst.fx)(around, rate)
+    shot = sampler.cut(dsp.db_gain(around, inst.gain_db), rate, SHOT_MARGIN, inst.length_ms / 1000,
+                       pitch=inst.pitch, fade_in_ms=inst.fade_in_ms, fade_out_ms=inst.fade_out_ms)
+    if not shot.audio.any():
+        raise ValueError(f"instruments.{inst.name}: {inst.source}/{inst.stem} is silent at {inst.at_s:g} s")
+    return sampler.Instrument([shot], resample=inst.shift == "resample")
+
+
+def play_pattern(project: Project, p: Pattern, inst: sampler.Instrument) -> np.ndarray:
+    """A pattern's audio from its first bar, every repeat played in one go so a hit chokes
+    the one before it across the bar line, and the last left to ring past the end."""
+    grid = Grid.from_dict(project.grid)
+    first = (p.at - 1) * grid.beats_per_bar
+    events, gains, pans = [], [], []
+    for r in range(p.repeat):
+        for e in p.events:
+            beat = first + r * p.bars * grid.beats_per_bar + e.beat
+            events.append(Hit(p.instrument, beat, 0.0, 127) if e.pitch is None
+                          else Note(beat, e.beats, e.pitch, 127))
+            gains.append(e.gain_db)
+            pans.append(e.pan)
+    return sampler.play(inst, events, grid, project.rate, start=first, gains=gains, pans=pans,
+                        choke=project.instruments[p.instrument].choke, cache=project.resolve(CACHE))
+
+
+def _place_pattern(project: Project, arrangement: arrange.Arrangement, p: Pattern, inst: sampler.Instrument) -> None:
+    """A pattern as a placement of silence its effect fills, so windows, gain curves and the
+    mashup's length treat it as they treat any other placement."""
+    played = play_pattern(project, p, inst)
+    grid = arrangement.grid
+    start = grid.time_at((p.at - 1) * grid.beats_per_bar)
+    end = 1 + grid.beat_at(start + len(played) / project.rate) / grid.beats_per_bar
+
+    def fill(silence, _rate):
+        out = np.zeros((len(silence), max(silence.shape[1], played.shape[1])), np.float32)
+        n = min(len(out), len(played))
+        out[:n] = played[:n]
+        return out
+
+    # No fades: the shots carry their own, and one here would blunt a hit on the first beat
+    arrangement.place(p.bus, PATTERNS, "", p.at, p.at, end - p.at, gain_db=p.gain_db, fade_in_ms=0.0,
+                      fade_out_ms=0.0, effect=_chain(fill, automation(project, p.gain_curve, p.at)))
+
+
 def arrangement(project: Project, start: float | None = None, end: float | None = None) -> arrange.Arrangement:
-    """The project as a pcmusic Arrangement, with only the placements sounding in [start, end) when given."""
+    """The project as a pcmusic Arrangement, with only the placements and patterns sounding in [start, end) when given."""
     def sounds(p):
         return (start is None or p.end > start) and (end is None or p.at < end)
 
@@ -199,8 +264,17 @@ def arrangement(project: Project, start: float | None = None, end: float | None 
     wanted: dict[str, set[str]] = {}
     for p in chosen:
         wanted.setdefault(p.source, set()).add(p.stem)
+    # A pattern's last hit rings past its end, so one that has just stopped still counts
+    patterns = [p for p in project.patterns
+                if (start is None or p.end + 1 > start) and (end is None or p.at < end)]
+    played = {p.instrument: project.instruments[p.instrument] for p in patterns}
+    for inst in played.values():
+        wanted.setdefault(inst.source, set()).add(inst.stem)
     files = _Files(project)
     sources = {name: load_source(project, project.sources[name], files, stems) for name, stems in wanted.items()}
+    instruments = {name: load_instrument(project, inst, sources[inst.source]) for name, inst in played.items()}
+    if patterns:
+        sources[PATTERNS] = arrange.Source({"": np.zeros((0, 2), np.float32)}, Grid.from_dict(project.grid))
     result = arrange.Arrangement(Grid.from_dict(project.grid), project.rate, sources,
                                  bars=project.end_bar() - 1, cache=project.resolve(CACHE))
     # Windows change only what is already on their buses, so a hit flagged after_windows
@@ -208,12 +282,18 @@ def arrangement(project: Project, start: float | None = None, end: float | None 
     for p in chosen:
         if not p.after_windows:
             _place(project, result, p)
+    for p in patterns:
+        if not p.after_windows:
+            _place_pattern(project, result, p, instruments[p.instrument])
     for w in project.windows:
         options = {} if w.ramp_ms is None else {"ramp_ms": w.ramp_ms}
         result.window(w.buses, w.start, w.end, w.gain_db, **options)
     for p in chosen:
         if p.after_windows:
             _place(project, result, p)
+    for p in patterns:
+        if p.after_windows:
+            _place_pattern(project, result, p, instruments[p.instrument])
     return result
 
 

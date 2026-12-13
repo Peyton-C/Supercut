@@ -109,3 +109,65 @@ def test_a_drum_throw_rings_in_the_drums(doc, on_disk):
     project.save(str(on_disk), doc)
     buses = render.arrangement(project.load(str(on_disk))).render()
     assert "Drum Throws" in buses and "Other Throws" not in buses
+
+
+def _hits_only(doc, tmp_path, **pattern):
+    """A project whose only sound is a pattern of a click cut from one song's drums, 1 s in."""
+    os.makedirs(tmp_path / "stems" / "a", exist_ok=True)
+    audio_ = np.zeros((3 * RATE, 2), np.float32)
+    t = np.arange(int(0.3 * RATE)) / RATE
+    audio_[RATE:RATE + len(t)] = (0.5 * np.sin(2 * np.pi * 220 * t))[:, None]
+    audio.write(str(tmp_path / "stems" / "a" / "drums.wav"), audio_, RATE)
+    doc["sections"] = [{"name": "Verse", "start": 1, "bars": 4, "vocal": None, "instrumental": "a"}]
+    doc["placements"] = []
+    doc["instruments"] = {"click": {"source": "a", "stem": "Drums", "at_s": 1.0, "length_ms": 100, "pitch": 57}}
+    doc["patterns"] = [{"bus": "Drums", "instrument": "click", "at": 2, "bars": 1, **pattern}]
+    path = tmp_path / "project.json"
+    project.save(str(path), doc)
+    return project.load(str(path))
+
+
+def _starts(samples):
+    loud = np.abs(samples).max(axis=1) > 1e-4
+    edges = np.flatnonzero(loud)
+    return [int(e) for i, e in enumerate(edges) if i == 0 or e - edges[i - 1] > 0.05 * RATE]
+
+
+@needs_ffmpeg
+def test_a_pattern_lands_on_the_grid_and_repeats(doc, tmp_path):
+    p = _hits_only(doc, tmp_path, repeat=2, hits=[0, {"beat": 2.5, "gain_db": -6, "pan": -1}])
+    out = render.arrangement(p).render()["Drums"]
+    # 120 BPM, so bar 2 starts at 2 s and a beat is half a second
+    assert np.allclose(_starts(out), [int(s * RATE) for s in (2.0, 3.25, 4.0, 5.25)], atol=RATE * 0.001)
+    first, second = out[2 * RATE:][:4000], out[int(3.25 * RATE):][:4000]
+    assert np.allclose(second[:, 0], first[:, 0] * 10 ** (-6 / 20), atol=1e-3)
+    assert not second[:, 1].any()
+    assert len(out) == 8 * RATE
+
+
+@needs_ffmpeg
+def test_notes_are_pitched_and_the_last_hit_rings_on(doc, tmp_path):
+    p = _hits_only(doc, tmp_path, notes=[[0, 1, 69]])
+    note = render.arrangement(p).render()["Drums"][2 * RATE:][:int(0.05 * RATE), 0]
+    spectrum = np.abs(np.fft.rfft(note * np.hanning(len(note)), n=1 << 16))
+    assert np.argmax(spectrum) * RATE / (1 << 16) == pytest.approx(440, rel=0.02)
+    p = _hits_only(doc, tmp_path, hits=[3.9])
+    out = render.arrangement(p).render()["Drums"]
+    # Bar 2 ends at 4 s, 50 ms into the 100 ms shot
+    assert np.abs(out[int(4.01 * RATE):int(4.04 * RATE)]).max() > 0.1
+
+
+@needs_ffmpeg
+def test_a_window_gates_a_pattern_unless_it_comes_after(doc, tmp_path):
+    doc["windows"] = [{"buses": "Drums", "start": 1.5, "end": 3.5, "gain_db": -60}]
+    gated = render.arrangement(_hits_only(doc, tmp_path, hits=[0])).render()["Drums"]
+    through = render.arrangement(_hits_only(doc, tmp_path, hits=[0], after_windows=True)).render()["Drums"]
+    assert np.abs(gated).max() < 0.01 < 0.3 < np.abs(through).max()
+
+
+@needs_ffmpeg
+def test_a_silent_one_shot_is_refused(doc, tmp_path):
+    p = _hits_only(doc, tmp_path, hits=[0])
+    p.instruments["click"].at_s = 2.5
+    with pytest.raises(ValueError, match="instruments.click"):
+        render.arrangement(p)

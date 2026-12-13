@@ -11,13 +11,13 @@ Supercut writes the file with one placement or section a line, so a diff shows w
 | `tone` | `serious`, `deadpan` or `collision`, which sets how strict lint is |
 | `setup` | 1 to 5, who makes and who reviews, 2 by default. See [review.md](review.md) |
 | `grid` | The mashup's own grid, as pcmusic writes one: `bpm`, `beat_zero`, and optionally `tempo_changes` and `markers` |
-| `bars` | The mashup's length in bars from bar 1. By default it ends with the last section or placement |
+| `bars` | The mashup's length in bars from bar 1. By default it ends with the last section, placement or pattern |
 | `rate` | 44100 by default |
 | `songs` | Each song by a short id: `title`, `artist`, and `cameo: true` for anything beyond the core pair |
 | `sources` | Stems to place from, below |
 | `sections` | The roadmap, below |
 | `buses` | The project's own buses, each folding into one of the mix chain's: `{"Rap": "Vocals"}` |
-| `placements`, `windows` | The arrangement, below |
+| `placements`, `instruments`, `patterns`, `windows` | The arrangement, below |
 | `curve`, `vocal_curve` | Section volume as `[bar, dB]` keyframes, joined in straight lines. The vocal follows `curve` at an exponent of 0.6 and `vocal_curve` on top |
 | `mix` | Overrides for `pcmusic.mixchain.Settings` |
 | `master` | `target` in LUFS, `ceiling` in dBTP, and overrides for `pcmusic.master.Settings` |
@@ -69,6 +69,35 @@ Write every section before placing anything. Lint blocks a render without them.
 | `why` | The reason for a rule break, which answers lint's warning |
 
 A source at another tempo or key is stretched to fill exactly the bars given, and the result is cached under `cache/`.
+
+## Instruments
+An instrument is a one-shot cut from a source's stem, named in `instruments` and played by patterns: `"kick": {"source": "wham", "stem": "Drums", "at_s": 1.509, "length_ms": 260}`. Cut it where nothing else plays.
+
+| Field | What |
+| --- | --- |
+| `source`, `stem` | What to cut from. The source's `semitones` apply |
+| `at_s`, `length_ms` | Where the sound starts, in seconds into the stem, and how long to keep |
+| `gain_db` | 0 by default, the level it has in its song |
+| `pitch` | The MIDI note it sounds at, 60 being middle C, needed to play notes. A fraction tunes it: 37.62 is 38 cents under D2 |
+| `shift` | How notes are reached. `resample`, the default, plays the shot faster or slower, up to 24 semitones, with higher notes shorter. `stretch` keeps its length, up to 2 semitones |
+| `fade_in_ms`, `fade_out_ms` | 1 and 28 ms by default |
+| `choke` | Whether a hit stops the one before it in its pattern, true by default |
+| `fx` | A placement's effects, except `sweep` |
+
+## Patterns
+A pattern plays one instrument on the mashup's grid: `{"bus": "Drums", "instrument": "kick", "at": 5, "bars": 1, "repeat": 8, "hits": [0, 1, 2, 3]}`.
+
+| Field | What |
+| --- | --- |
+| `bus`, `gain_db`, `gain_curve`, `after_windows`, `why` | As a placement's |
+| `instrument` | What to play |
+| `at`, `bars`, `repeat` | The mashup bar it starts on, its length, and how many times it plays back to back |
+| `hits` | Beats from the pattern's start, counted from 0, each a number or `{"beat": 1.5, "gain_db": -6, "pan": 0.3}` |
+| `notes` | In place of hits, each `[beat, beats, pitch]` or `{"beat": 0, "beats": 0.5, "pitch": 50, "gain_db": -2, "pan": 0}`. A note stops at its end |
+
+`pan` runs from -1, left, to 1, right. The last hit rings past the pattern's end.
+
+Lint and the review packets do not read patterns yet, so check a pattern's low end and hooks against the other song's yourself.
 
 ## Windows
 A window is a gain on buses between two mashup bars, to duck or gate them: `{"buses": ["Bass"], "start": 22.22, "end": 22.98, "gain_db": -60, "ramp_ms": 12}`. A window changes what was placed before it, so mark a hit that must play through it `after_windows`.

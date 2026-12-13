@@ -15,6 +15,8 @@ import json
 import os
 from dataclasses import dataclass, field
 
+from pcmusic import sampler
+
 SCHEMA = "supercut.project"
 VERSION = 1
 
@@ -121,6 +123,56 @@ class Placement:
 
 
 @dataclass
+class Instrument:
+    """A one-shot cut from a source's stem. With a `pitch` it plays notes as well as hits."""
+
+    name: str
+    source: str
+    stem: str
+    at_s: float             # seconds into the stem, as hits are found, not bars
+    length_ms: float
+    gain_db: float = 0.0
+    pitch: float | None = None
+    shift: str = "resample"
+    fade_in_ms: float = sampler.FADE_IN_MS
+    fade_out_ms: float = sampler.FADE_OUT_MS
+    choke: bool = True
+    fx: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class Event:
+    """One hit or note of a pattern, `beat` counted from the pattern's start."""
+
+    beat: float
+    gain_db: float = 0.0
+    pan: float = 0.0
+    beats: float | None = None      # a note's length and pitch, None on a hit
+    pitch: float | None = None
+
+
+@dataclass
+class Pattern:
+    """An instrument sequenced on the mashup's grid."""
+
+    index: int
+    bus: str
+    instrument: str
+    at: float
+    bars: float
+    events: list[Event]
+    repeat: int = 1
+    gain_db: float = 0.0
+    gain_curve: dict | None = None
+    after_windows: bool = False
+    why: str | None = None
+
+    @property
+    def end(self) -> float:
+        return self.at + self.bars * self.repeat
+
+
+@dataclass
 class Window:
     buses: tuple[str, ...]
     start: float
@@ -139,6 +191,8 @@ class Project:
     sections: list[Section]
     placements: list[Placement]
     windows: list[Window]
+    instruments: dict[str, Instrument] = field(default_factory=dict)
+    patterns: list[Pattern] = field(default_factory=list)
     artist: str | None = None
     tone: str = "serious"
     rate: int = 44_100
@@ -177,10 +231,10 @@ class Project:
         return self.buses.get(bus, bus)
 
     def end_bar(self) -> float:
-        """The bar the mashup ends on: `bars` after bar 1, or the last section or placement."""
+        """The bar the mashup ends on: `bars` after bar 1, or the last section, placement or pattern."""
         if self.bars is not None:
             return 1 + self.bars
-        ends = [s.end for s in self.sections] + [p.end for p in self.placements]
+        ends = [s.end for s in self.sections] + [p.end for p in self.placements] + [p.end for p in self.patterns]
         return max(ends, default=1.0)
 
     def section_at(self, bar: float) -> Section | None:
@@ -280,6 +334,135 @@ def _gain_curve(r: _Reader, value, path: str) -> dict | None:
     return {kind: sorted(pairs), "smooth_ms": smooth}
 
 
+SHIFTS = {"resample": sampler.MAX_RESAMPLE, "stretch": sampler.MAX_SHIFT}
+
+
+def _stem(r: _Reader, sources: dict[str, Source], name: str, stem: str, path: str) -> None:
+    """Checks that a placement's or an instrument's source and stem are there, and that the stem has a role."""
+    source = sources.get(name)
+    if name and source is None:
+        r.fail(f"{path}.source", f"no source {name!r}")
+    elif source and source.folder and stem not in source.stems:
+        r.fail(f"{path}.stem", f"{name!r} has no stem {stem!r} (has: {', '.join(source.stems)})")
+    elif source and source.file and source.role(stem) is None:
+        r.fail(f"sources.{name}.roles.{stem}", f"is needed, one of {', '.join(ROLES)}")
+
+
+def _instruments(r: _Reader, value: dict, sources: dict[str, Source]) -> dict[str, Instrument]:
+    out = {}
+    for name, s in value.items():
+        p = f"instruments.{name}"
+        if not isinstance(s, dict):
+            r.fail(p, "must be an object")
+            continue
+        r.unknown(s, {"source", "stem", "at_s", "length_ms", "gain_db", "pitch", "shift", "fade_in_ms",
+                      "fade_out_ms", "choke", "fx"}, p)
+        inst = Instrument(
+            name=name, source=r.get(s, "source", p, str, required=True, default=""),
+            stem=r.get(s, "stem", p, str, required=True, default=""),
+            at_s=r.get(s, "at_s", p, float, required=True, default=0.0),
+            length_ms=r.get(s, "length_ms", p, float, required=True, default=1.0),
+            gain_db=r.get(s, "gain_db", p, float, default=0.0), pitch=r.get(s, "pitch", p, float),
+            shift=r.get(s, "shift", p, str, default="resample"),
+            fade_in_ms=r.get(s, "fade_in_ms", p, float, default=sampler.FADE_IN_MS),
+            fade_out_ms=r.get(s, "fade_out_ms", p, float, default=sampler.FADE_OUT_MS),
+            choke=r.get(s, "choke", p, bool, default=True), fx=_fx(r, s.get("fx"), f"{p}.fx"))
+        _stem(r, sources, inst.source, inst.stem, p)
+        if inst.at_s < 0:
+            r.fail(f"{p}.at_s", "must be 0 or more")
+        if inst.length_ms <= 0:
+            r.fail(f"{p}.length_ms", "must be more than 0")
+        if inst.shift not in SHIFTS:
+            r.fail(f"{p}.shift", f"must be one of {', '.join(SHIFTS)}")
+        # The shot is filtered with some of the stem either side, which a glide would cross too
+        if any(fx["type"] == "sweep" for fx in inst.fx):
+            r.fail(f"{p}.fx", "a one-shot takes no sweep")
+        out[name] = inst
+    return out
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _events(r: _Reader, s: dict, path: str) -> list[Event]:
+    """A pattern's `hits`, each a beat or an object, or `notes`, each [beat, beats, pitch] or an object."""
+    if len({"hits", "notes"} & set(s)) != 1:
+        r.fail(path, "must hold either hits or notes")
+        return []
+    kind = "hits" if "hits" in s else "notes"
+    if not isinstance(s[kind], list) or not s[kind]:
+        r.fail(f"{path}.{kind}", "must be a list with at least one in it")
+        return []
+    needed = ("beat",) if kind == "hits" else ("beat", "beats", "pitch")
+    out = []
+    for i, e in enumerate(s[kind]):
+        p = f"{path}.{kind}[{i}]"
+        if kind == "hits" and _number(e):
+            e = {"beat": e}
+        elif kind == "notes" and isinstance(e, list) and len(e) == 3:
+            e = dict(zip(needed, e))
+        if not isinstance(e, dict):
+            r.fail(p, "must be a beat, or an object with one" if kind == "hits"
+                   else "must be [beat, beats, pitch], or an object with them")
+            continue
+        r.unknown(e, {*needed, "gain_db", "pan"}, p)
+        values = {k: r.get(e, k, p, float, required=True) for k in needed}
+        if None in values.values():
+            continue
+        event = Event(**values, gain_db=r.get(e, "gain_db", p, float, default=0.0),
+                      pan=r.get(e, "pan", p, float, default=0.0))
+        if not -1 <= event.pan <= 1:
+            r.fail(f"{p}.pan", "runs from -1, left, to 1, right")
+        if event.beats is not None and event.beats <= 0:
+            r.fail(f"{p}.beats", "must be more than 0")
+        out.append(event)
+    return out
+
+
+def _patterns(r: _Reader, value: list, instruments: dict[str, Instrument], buses: set[str],
+              beats_per_bar) -> list[Pattern]:
+    out = []
+    for i, s in enumerate(value):
+        p = f"patterns[{i}]"
+        if not isinstance(s, dict):
+            r.fail(p, "must be an object")
+            continue
+        r.unknown(s, {"bus", "instrument", "at", "bars", "repeat", "hits", "notes", "gain_db", "gain_curve",
+                      "after_windows", "why"}, p)
+        pattern = Pattern(
+            index=i, bus=r.get(s, "bus", p, str, required=True, default=""),
+            instrument=r.get(s, "instrument", p, str, required=True, default=""),
+            at=r.get(s, "at", p, float, required=True, default=1.0),
+            bars=r.get(s, "bars", p, float, required=True, default=1.0), events=_events(r, s, p),
+            repeat=r.get(s, "repeat", p, int, default=1), gain_db=r.get(s, "gain_db", p, float, default=0.0),
+            gain_curve=_gain_curve(r, s.get("gain_curve"), f"{p}.gain_curve"),
+            after_windows=r.get(s, "after_windows", p, bool, default=False), why=r.get(s, "why", p, str))
+        if pattern.bus and pattern.bus not in buses:
+            r.fail(f"{p}.bus", f"no bus {pattern.bus!r}; declare it under buses or use one of {', '.join(BUSES)}")
+        if pattern.bars <= 0:
+            r.fail(f"{p}.bars", "must be more than 0")
+        if pattern.repeat < 1:
+            r.fail(f"{p}.repeat", "must be 1 or more")
+        inst = instruments.get(pattern.instrument)
+        if pattern.instrument and inst is None:
+            r.fail(f"{p}.instrument", f"no instrument {pattern.instrument!r} in instruments")
+        kind = "hits" if "hits" in s else "notes"
+        if kind == "notes" and inst and inst.pitch is None:
+            r.fail(f"instruments.{inst.name}.pitch", f"is needed, since {p} plays notes with it")
+        for event in pattern.events:
+            # A beat past the end would land inside the next repeat, where the maker did not write it
+            if _number(beats_per_bar) and not 0 <= event.beat < pattern.bars * beats_per_bar:
+                r.fail(f"{p}.{kind}", f"beat {event.beat:g} is outside the pattern, "
+                                      f"0 up to {pattern.bars * beats_per_bar:g}")
+            if event.pitch is not None and inst and inst.pitch is not None and inst.shift in SHIFTS \
+                    and abs(event.pitch - inst.pitch) > SHIFTS[inst.shift]:
+                r.fail(f"{p}.{kind}", f"note {event.pitch:g} is over {SHIFTS[inst.shift]:g} semitones from "
+                                      f"{inst.name}'s {inst.pitch:g}, too far to {inst.shift}")
+        out.append(pattern)
+    return out
+
+
 def parse(doc: dict, path: str | None = None) -> Project:
     """A Project from the JSON document, or a ProjectError listing every problem."""
     r = _Reader()
@@ -290,7 +473,7 @@ def parse(doc: dict, path: str | None = None) -> Project:
     if doc.get("version") != VERSION:
         r.fail("version", f"must be {VERSION}; this Supercut reads version {VERSION} only")
     r.unknown(doc, {"schema", "version", "title", "artist", "tone", "rate", "grid", "bars", "songs",
-                    "sources", "sections", "buses", "placements", "windows", "curve", "vocal_curve",
+                    "sources", "sections", "buses", "placements", "instruments", "patterns", "windows", "curve", "vocal_curve",
                     "mix", "master", "lint", "export", "approved", "setup", "_sha256"}, "")
 
     title = r.get(doc, "title", "", str, required=True, default="")
@@ -428,15 +611,7 @@ def parse(doc: dict, path: str | None = None) -> Project:
             after_windows=r.get(s, "after_windows", p, bool, default=False), why=r.get(s, "why", p, str))
         if placement.bus and placement.bus not in all_buses:
             r.fail(f"{p}.bus", f"no bus {placement.bus!r}; declare it under buses or use one of {', '.join(BUSES)}")
-        source = sources.get(placement.source)
-        if placement.source and source is None:
-            r.fail(f"{p}.source", f"no source {placement.source!r}")
-        elif source and source.folder and placement.stem not in source.stems:
-            r.fail(f"{p}.stem", f"{placement.source!r} has no stem {placement.stem!r} "
-                                f"(has: {', '.join(source.stems)})")
-        elif source and source.file and source.role(placement.stem) is None:
-            r.fail(f"sources.{placement.source}.roles.{placement.stem}",
-                   f"is needed, one of {', '.join(ROLES)}")
+        _stem(r, sources, placement.source, placement.stem, p)
         if placement.bars <= 0:
             r.fail(f"{p}.bars", "must be more than 0")
         if placement.repeat < 1:
@@ -447,6 +622,10 @@ def parse(doc: dict, path: str | None = None) -> Project:
             if tb is not None and tb not in all_buses:
                 r.fail(f"{p}.throw.bus", f"no bus {tb!r}")
         placements.append(placement)
+
+    instruments = _instruments(r, r.get(doc, "instruments", "", dict, default={}) or {}, sources)
+    patterns = _patterns(r, r.get(doc, "patterns", "", list, default=[]) or [], instruments, all_buses,
+                         (grid or {}).get("beats_per_bar", 4))
 
     windows = []
     for i, s in enumerate(r.get(doc, "windows", "", list, default=[]) or []):
@@ -472,7 +651,8 @@ def parse(doc: dict, path: str | None = None) -> Project:
 
     project = Project(
         path=path, title=title, grid=grid or {}, songs=songs, sources=sources, sections=sections,
-        placements=placements, windows=windows, artist=r.get(doc, "artist", "", str), tone=tone,
+        placements=placements, windows=windows, instruments=instruments, patterns=patterns,
+        artist=r.get(doc, "artist", "", str), tone=tone,
         rate=r.get(doc, "rate", "", int, default=44_100), bars=r.get(doc, "bars", "", float), buses=buses,
         curve=_keyframes(r, doc.get("curve"), "curve"), vocal_curve=_keyframes(r, doc.get("vocal_curve"), "vocal_curve"),
         mix=r.get(doc, "mix", "", dict, default={}) or {}, master=r.get(doc, "master", "", dict, default={}) or {},
