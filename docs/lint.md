@@ -1,7 +1,9 @@
 # Lint
-Supercut lints a project before it renders. The rules hold the arrangement to one owner at a time and to blocks long enough to pay off, since a maker with no reviewer switches songs too often and stacks parts that fight. Errors block the render. A warning stays open until the placement or section it names carries a `why`, and the answered ones stay in the report and in the roadmap, so reviewers see every rule break.
+Supercut lints a project before it renders. The rules hold the arrangement to one owner at a time and to blocks long enough to pay off, since a maker with no reviewer switches songs too often and stacks parts that fight. Errors block the render. A warning stays open until the placement, pattern or section it names carries a `why`, and the answered ones stay in the report and in the roadmap, so reviewers see every rule break.
 
 Lint works from each stem's role, never its bus or its filters, so a high-passed copy of a hook is still a hook. A clash only counts past half a bar of overlap, which leaves room for pickups and tails. Sends to the throw buses and parts on Backing never clash.
+
+A pattern is a part like a placement, with the song and role its instrument was cut from, so a sampled bass clashes with the other song's bass. It counts for all its bars, however few its hits, so split one that stops to make room. Its level is its loudest hit's.
 
 ## Rules
 | Rule | Level | When |
@@ -12,7 +14,7 @@ Lint works from each stem's role, never its bus or its filters, so a high-passed
 | `hook-clash` | Error | Two songs' hooks at once |
 | `layer` | Warning | A groove, hook or pad from the song that does not own the section's instrumental, unless high-passed to 250 Hz and 4 dB under the owner |
 | `owner` | Warning | A vocal or low end from a song other than the section's owner |
-| `unplanned` | Warning | A placement that starts outside every section |
+| `unplanned` | Warning | A placement or pattern that starts outside every section |
 | `short-block` | Warning | A song holds the vocal or the instrumental for under 16 bars, away from the first and last sections |
 | `fakeout` | Warning | One song plays alone for over 16 bars before the mashup starts |
 | `third-song` | Warning | More than two songs not marked as cameos |

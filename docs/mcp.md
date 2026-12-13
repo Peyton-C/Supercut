@@ -43,6 +43,7 @@ Every tool takes `project`, the project file's path. The maker edits the project
 | --- | --- |
 | `new_project` | Starts a project file with its songs, tempo, tone and setup |
 | `source` | A source's stems bar by bar on its own grid, each stem's level in dB, to find where its parts fall |
+| `one_shots` | Where to cut one-shots from a source's stem, best first, with each one's length, level, pitch and how clear it is of the other stems |
 | `check` | Validates and lints the project |
 | `roadmap` | The sections as a table |
 | `render` | Renders the project, or an audition of some bars, under `renders/` |

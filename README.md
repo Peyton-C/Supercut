@@ -47,7 +47,7 @@ uv run supercut export mashup/project.json v1
 | Doc | What |
 | --- | --- |
 | [docs/mcp.md](docs/mcp.md) | The MCP server, its tools and the reviewer subagents |
-| [docs/project.md](docs/project.md) | The project file: songs, sources, sections, placements, windows |
+| [docs/project.md](docs/project.md) | The project file: songs, sources, sections, placements, sampled patterns, windows |
 | [docs/lint.md](docs/lint.md) | The rules a project is checked against |
 | [docs/review.md](docs/review.md) | The setups, the reviewers' packets, flags and approval |
 | [docs/export.md](docs/export.md) | The deliverables, and what an export checks first |

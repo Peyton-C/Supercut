@@ -121,6 +121,10 @@ class Placement:
     def end(self) -> float:
         return self.at + self.bars * self.repeat
 
+    @property
+    def level_db(self) -> float:
+        return self.gain_db
+
 
 @dataclass
 class Instrument:
@@ -153,7 +157,8 @@ class Event:
 
 @dataclass
 class Pattern:
-    """An instrument sequenced on the mashup's grid."""
+    """An instrument sequenced on the mashup's grid. It carries its instrument's source, stem
+    and effects, so lint and review read it as they read a placement."""
 
     index: int
     bus: str
@@ -161,6 +166,10 @@ class Pattern:
     at: float
     bars: float
     events: list[Event]
+    source: str = ""
+    stem: str = ""
+    fx: list[dict] = field(default_factory=list)
+    level_db: float = 0.0   # its loudest hit against the level the sound has in its song
     repeat: int = 1
     gain_db: float = 0.0
     gain_curve: dict | None = None
@@ -212,6 +221,11 @@ class Project:
         return self.raw.get("_sha256")
 
     @property
+    def parts(self) -> list[Placement | Pattern]:
+        """Everything that sounds: what is placed and what is played."""
+        return [*self.placements, *self.patterns]
+
+    @property
     def folder(self) -> str:
         return os.path.dirname(os.path.abspath(self.path)) if self.path else os.getcwd()
 
@@ -220,11 +234,11 @@ class Project:
         path = os.path.expanduser(path)
         return path if os.path.isabs(path) else os.path.join(self.folder, path)
 
-    def song_of(self, placement: Placement) -> str:
-        return self.sources[placement.source].song
+    def song_of(self, part: Placement | Pattern) -> str:
+        return self.sources[part.source].song
 
-    def role_of(self, placement: Placement) -> str | None:
-        return self.sources[placement.source].role(placement.stem)
+    def role_of(self, part: Placement | Pattern) -> str | None:
+        return self.sources[part.source].role(part.stem)
 
     def target_bus(self, bus: str) -> str:
         """The mixchain bus a project bus folds into."""
@@ -234,7 +248,7 @@ class Project:
         """The bar the mashup ends on: `bars` after bar 1, or the last section, placement or pattern."""
         if self.bars is not None:
             return 1 + self.bars
-        ends = [s.end for s in self.sections] + [p.end for p in self.placements] + [p.end for p in self.patterns]
+        ends = [s.end for s in self.sections] + [p.end for p in self.parts]
         return max(ends, default=1.0)
 
     def section_at(self, bar: float) -> Section | None:
@@ -447,6 +461,10 @@ def _patterns(r: _Reader, value: list, instruments: dict[str, Instrument], buses
         inst = instruments.get(pattern.instrument)
         if pattern.instrument and inst is None:
             r.fail(f"{p}.instrument", f"no instrument {pattern.instrument!r} in instruments")
+        if inst:
+            pattern.source, pattern.stem, pattern.fx = inst.source, inst.stem, inst.fx
+            pattern.level_db = (pattern.gain_db + inst.gain_db
+                                + max((e.gain_db for e in pattern.events), default=0.0))
         kind = "hits" if "hits" in s else "notes"
         if kind == "notes" and inst and inst.pitch is None:
             r.fail(f"instruments.{inst.name}.pitch", f"is needed, since {p} plays notes with it")
@@ -688,7 +706,7 @@ def sound_digest(doc: dict) -> str:
 def new(title: str, songs: dict, grid: dict, *, tone: str = "serious") -> dict:
     """An empty project document, ready for sources and sections."""
     return {"schema": SCHEMA, "version": VERSION, "title": title, "tone": tone, "grid": grid,
-            "songs": songs, "sources": {}, "sections": [], "placements": [], "windows": [], "curve": []}
+            "songs": songs, "sources": {}, "sections": [], "placements": [], "instruments": {}, "patterns": [], "windows": [], "curve": []}
 
 
 def save(path: str, doc: dict) -> None:

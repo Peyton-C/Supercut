@@ -29,11 +29,19 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
     "Supercut makes mashups. A mashup is a project file, JSON, that you edit with your own edit "
     "tool: songs, sources (each song's stems and grid), sections (the roadmap) and placements (bars "
-    "of a source's stem placed on the mashup's grid). Bars count from 1, beats from 0. Supercut "
+    "of a source's stem placed on the mashup's grid). When a part needs sounds rather than bars, a new "
+    "beat from one song's kick or a bass line from one of its notes, sample it: instruments are "
+    "one-shots cut from a stem, which one_shots finds, and patterns play them as hits or notes on the "
+    "grid: \"instruments\": {\"kick\": {\"source\": \"a\", \"stem\": \"Drums\", \"at_s\": 1.509, "
+    "\"length_ms\": 260}} and \"patterns\": [{\"bus\": \"Drums\", \"instrument\": \"kick\", \"at\": 5, "
+    "\"bars\": 1, \"repeat\": 8, \"hits\": [0, {\"beat\": 2, \"gain_db\": -3, \"pan\": 0.2}]}], the beats from the "
+    "pattern's start. An instrument with a pitch, a MIDI note, plays \"notes\": [[beat, beats, pitch]] in "
+    "place of hits. Keep sampled parts in the project file: one baked to audio by a script of your own "
+    "is one lint and the reviewers cannot see into, and no one can edit. Bars count from 1, beats from 0. Supercut "
     "checks the file against the craft rules, renders it, makes review packets for the reviewer "
     "subagents, and exports the approved render. Write the whole roadmap before rendering, and "
     "make check pass first: errors block a render, and a warning stays open until its placement "
-    "carries a why. Never ask a reviewer which song a sound comes from; the roadmap says. The "
+    "or pattern carries a why. Never ask a reviewer which song a sound comes from; the roadmap says. The "
     "make_mashup prompt sets out the steps for the project's setup."
 )
 
@@ -60,7 +68,7 @@ def _tool(name, description, properties=None, required=("project",)):
 
 TOOLS = [
     _tool("new_project",
-          "Start a project file. Fails if one is there. Add sources, sections and placements to it "
+          "Start a project file. Fails if one is there. Add sources, sections, placements and patterns to it "
           "with your edit tool afterwards.",
           {"title": {"type": "string", "description": "<A> x <B>, a lowercase x"},
            "songs": {"type": "object", "description": "Song id to {title, artist}, such as {\"fnaf\": {\"title\": \"Five Nights at Freddy's\", \"artist\": \"The Living Tombstone\"}}"},
@@ -76,6 +84,21 @@ TOOLS = [
            "start": {"type": "number", "description": "First bar, default the first"},
            "end": {"type": "number", "description": "Bar to stop before, default the end"}},
           ("project", "source")),
+    _tool("one_shots",
+          "Where to cut one-shots from a source's stem, best first, one of each sound: for a kick, snare, "
+          "hat, bass note or stab to play as an instrument. Returns at_s and length_ms, which go straight "
+          "into instruments; the bar; the peak level; clear_db, how far the stem is over the song's other "
+          "stems there, higher being cleaner on separated stems; how many dB of its energy is low (under "
+          "150 Hz), mid and high (over 2.5 kHz), a kick nearly all low and a hat nearly all high; and the "
+          "MIDI pitch it holds, or null. Sparse bars such as an intro cut cleanest, so name a range to look "
+          "in if the first cuts are not clear. Audition one in a short pattern before building on it.",
+          {"source": {"type": "string", "description": "The source's name in the project"},
+           "stem": {"type": "string", "description": "The stem to cut from"},
+           "start": {"type": "number", "description": "First source bar to look in, default the first"},
+           "end": {"type": "number", "description": "Bar to stop before, default the end"},
+           "longest_ms": {"type": "number", "description": "The longest cut, 500 by default"},
+           "count": {"type": "integer", "minimum": 1, "description": "How many to return, 12 by default"}},
+          ("project", "source", "stem")),
     _tool("check", "Validate and lint the project. Errors block a render; a warning is answered by a why on its placement."),
     _tool("roadmap", "The sections as a table: bars, time, vocal and instrumental song, purpose and the rule breaks answered in each."),
     _tool("render",
@@ -124,7 +147,9 @@ STEPS = {
             "Use source to see where each song's parts fall. Run check and roadmap until check has no errors.",
     "plan_review": "Make a structure packet for the plan, hand it to " + STRUCTURE + ", record its reply and "
                    "answer every flag. Change the plan for each accepted flag and review the plan again until it passes.",
-    "place": "Place the stems: placements, windows, gains and fades. Run check until it has no errors and every "
+    "place": "Place the stems: placements, windows, gains and fades. Where a section wants a part no song "
+             "plays, or a stem too busy or too dirty to loop, sample it: find cuts with one_shots, name them in "
+             "instruments and play them with patterns. Never bake a part with a script of your own. Run check until it has no errors and every "
              "warning carries a why. Audition the parts you are unsure of with a short render, start and end set.",
     "render": "Render the whole mashup, v1 first, then v2 and on.",
     "review": "Make a listen packet for the render, hand it to " + LISTENER + ", record its reply and answer every "
@@ -299,16 +324,41 @@ class Server:
         project_.save(path, doc)
         return {"project": os.path.abspath(path), "setup": doc.get("setup", 2)}
 
-    def _tool_source(self, args: dict) -> dict:
-        from pcmusic import levels
-        p = self._load(args)
-        source = p.sources.get(args["source"])
+    @staticmethod
+    def _stems(p: project_.Project, name: str):
+        """A source with all its stems loaded, for a tool that measures them."""
+        source = p.sources.get(name)
         if source is None:
-            raise ValueError(f"no source {args['source']}; the project has {', '.join(p.sources)}")
+            raise ValueError(f"no source {name}; the project has {', '.join(p.sources)}")
         files = render_._Files(p)
         names = set(files.stem_file(p.resolve(source.file))) - {"Mix"} if source.file else set(source.stems)
         loaded = render_.load_source(p, source, files, names)
-        stems = {n: loaded.stems[n] for n in sorted(names)}
+        return source, loaded, {n: loaded.stems[n] for n in sorted(names)}
+
+    def _tool_one_shots(self, args: dict) -> dict:
+        from pcmusic import sampler
+        p = self._load(args)
+        source, loaded, stems = self._stems(p, args["source"])
+        if args["stem"] not in stems:
+            raise ValueError(f"{source.name} has no stem {args['stem']}; it has {', '.join(stems)}")
+        grid = loaded.grid
+        start, end = ((args[k] - 1) * grid.beats_per_bar if k in args else None for k in ("start", "end"))
+        others = [s for n, s in stems.items() if n != args["stem"]]
+        found = sampler.find(stems[args["stem"]], p.rate, grid, start=start, end=end,
+                             others=render_._sum(others) if others else None,
+                             longest=args.get("longest_ms", 1000 * sampler.LONGEST) / 1000,
+                             count=args.get("count", 12))
+        # A shifted source plays its instruments shifted, so the pitch is given as it will sound
+        rows = [[f.at, round(f.length * 1000), round(grid.beat_at(f.at) / grid.beats_per_bar + 1, 2), f.level,
+                 f.clear, *f.bands, None if f.pitch is None else round(f.pitch + source.semitones, 2)] for f in found]
+        return {"source": source.name, "stem": args["stem"], "role": source.role(args["stem"]),
+                "columns": ["at_s", "length_ms", "bar", "level_db", "clear_db", "low_db", "mid_db", "high_db", "pitch"],
+                "rows": rows}
+
+    def _tool_source(self, args: dict) -> dict:
+        from pcmusic import levels
+        p = self._load(args)
+        source, loaded, stems = self._stems(p, args["source"])
         duration = max(len(s) for s in stems.values()) / p.rate
         table = levels.energy_map(stems, p.rate, loaded.grid, duration)
         lo, hi = args.get("start", -1e9), args.get("end", 1e9)

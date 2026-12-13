@@ -1,7 +1,7 @@
 # Review
 Supercut writes a packet for each reviewer, records what the reviewer flags, and keeps the maker's answer to every flag. A render is approved, and can be exported, once every review its setup asks for has passed.
 
-Reviewers are opencode-audio subagents. The maker hands one the packet's `prompt.md` and records the reply. Each prompt says what is playing, with the roadmap, and asks only how it sounds and flows. It never asks which song a sound comes from, since the roadmap already says and the models guess wrong.
+Reviewers are opencode-audio subagents. The maker hands one the packet's `prompt.md` and records the reply. Each prompt says what is playing, with the roadmap, and asks only how it sounds and flows. A mashup with patterns has a Sampled column in its roadmap, naming what is sampled and from which song. It never asks which song a sound comes from, since the roadmap already says and the models guess wrong.
 
 ## Setups
 The project's `setup` picks who reviews. It defaults to 2.
@@ -35,7 +35,7 @@ The measured spots are where QA found something worth hearing.
 
 | Option | What |
 | --- | --- |
-| `--spot <bar>` | Clips a bar for the listener, with each source stem under it as it is before processing, to tell a separation artifact from a mix problem |
+| `--spot <bar>` | Clips a bar for the listener, with each source stem under it as it is before processing, or the one-shot a pattern plays, to tell a separation artifact from a mix problem |
 | `--against <render>` | Adds an A/B pair at each flag accepted in that render's review, so the listener says whether it is fixed |
 | `--instrumental` | Adds chunks of Drums, Bass and Other alone, before mastering |
 | `--fixes-only` | Leaves out the master's chunks, for a quick pass over the fixes |

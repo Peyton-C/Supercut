@@ -78,7 +78,7 @@ An instrument is a one-shot cut from a source's stem, named in `instruments` and
 | `source`, `stem` | What to cut from. The source's `semitones` apply |
 | `at_s`, `length_ms` | Where the sound starts, in seconds into the stem, and how long to keep |
 | `gain_db` | 0 by default, the level it has in its song |
-| `pitch` | The MIDI note it sounds at, 60 being middle C, needed to play notes. A fraction tunes it: 37.62 is 38 cents under D2 |
+| `pitch` | The MIDI note it sounds at, 60 being middle C, needed to play notes, after any `semitones` of the source. A fraction tunes it: 37.62 is 38 cents under D2 |
 | `shift` | How notes are reached. `resample`, the default, plays the shot faster or slower, up to 24 semitones, with higher notes shorter. `stretch` keeps its length, up to 2 semitones |
 | `fade_in_ms`, `fade_out_ms` | 1 and 28 ms by default |
 | `choke` | Whether a hit stops the one before it in its pattern, true by default |
@@ -97,7 +97,7 @@ A pattern plays one instrument on the mashup's grid: `{"bus": "Drums", "instrume
 
 `pan` runs from -1, left, to 1, right. The last hit rings past the pattern's end.
 
-Lint and the review packets do not read patterns yet, so check a pattern's low end and hooks against the other song's yourself.
+Lint reads a pattern as a part of the song and role its instrument was cut from. The maker finds cuts with the [MCP server](mcp.md)'s `one_shots`.
 
 ## Windows
 A window is a gain on buses between two mashup bars, to duck or gate them: `{"buses": ["Bass"], "start": 22.22, "end": 22.98, "gain_db": -60, "ramp_ms": 12}`. A window changes what was placed before it, so mark a hit that must play through it `after_windows`.

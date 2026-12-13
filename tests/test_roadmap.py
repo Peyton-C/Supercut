@@ -15,3 +15,13 @@ def test_markdown_shows_answered_breaks(doc):
     text = roadmap.markdown(p, lint.lint(p))
     assert "| Intro | 1–8 | 0:00.0–0:16.0 | none | Alpha |" in text
     assert "fakeout: the reveal lands on the first drop" in text
+
+
+def test_a_sampled_column_only_with_patterns(doc):
+    assert "Sampled" not in roadmap.markdown(project.parse(doc))
+    doc["instruments"] = {n: {"source": "a", "stem": "Drums", "at_s": t, "length_ms": 100} for n, t in (("kick", 1), ("hat", 2))}
+    doc["patterns"] = [{"bus": "Drums", "instrument": n, "at": 1, "bars": 8, "hits": [0]} for n in ("kick", "hat", "kick")]
+    lines = roadmap.markdown(project.parse(doc)).splitlines()
+    assert "| Intro | 1–8 | 0:00.0–0:16.0 | none | Alpha | kick, hat from Alpha |  |  |" in lines
+    assert "| Alpha | none |" in next(l for l in lines if l.startswith("| Verse 1"))
+    assert len({l.count("|") for l in lines if l.startswith("|")}) == 1

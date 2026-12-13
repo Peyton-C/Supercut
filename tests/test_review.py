@@ -135,3 +135,27 @@ def test_a_new_render_hears_each_accepted_fix_against_the_old(rendered):
     assert [pair["flag"] for pair in info["ab"]] == ["F1"]
     assert all(os.path.exists(pair[k]) for pair in info["ab"] for k in ("a", "b"))
     assert "A is v1, B is this render" in open(info["prompt"], encoding="utf-8").read()
+
+
+def test_a_sampled_beat_joins_where_it_comes_in(doc):
+    doc["placements"] = []
+    doc["instruments"] = {"kick": {"source": "a", "stem": "Drums", "at_s": 0.5, "length_ms": 200}}
+    doc["patterns"] = [{"bus": "Drums", "instrument": "kick", "at": at, "bars": 2, "hits": [0]} for at in (1, 3, 5, 21, 23)]
+    sections = {9, 33, 49, 65}
+    assert set(review.joins(project.parse(doc))) == sections | {21}
+
+
+@needs_ffmpeg
+def test_a_spot_on_a_pattern_carries_its_one_shot(rendered, tmp_path):
+    path, doc = rendered
+    doc = {**doc, "instruments": {"hit": {"source": "a", "stem": "Drums", "at_s": 2.0, "length_ms": 200}},
+           "patterns": [{"bus": "Drums", "instrument": "hit", "at": 4, "bars": 1, "hits": [0.5]},
+                        {"bus": "Drum Throws", "instrument": "hit", "at": 7, "bars": 1, "hits": [0.5]}]}
+    sampled = path.parent / "references.json"
+    project.save(str(sampled), doc)
+    p = project.load(str(sampled))
+    named = [os.path.basename(r) for r in review.references(p, 4, str(tmp_path))]
+    assert "bar 4 - Alpha Drums around the hit sample at 2 s.m4a" in named
+    # The source stems say nothing new about a send
+    assert not any("sample" in r for r in review.references(p, 7.5, str(tmp_path)))
+    assert "Sampled column" in review._what(p) and "Sampled column" not in review._what(project.parse({**doc, "patterns": []}))

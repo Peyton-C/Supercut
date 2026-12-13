@@ -118,3 +118,33 @@ def test_answered_warnings_stay_in_the_report(doc):
     report = lint.report(lint.lint(project.parse(doc)))
     assert report["warnings"] == []
     assert report["answered"][0]["rule"] == "fakeout"
+
+
+def _sampled_bass(doc, **pattern):
+    doc["instruments"] = {"sub": {"source": "b", "stem": "Bass", "at_s": 0.5, "length_ms": 300},
+                          "bell": {"source": "b", "stem": "Bell", "at_s": 0.5, "length_ms": 300},
+                          "tap": {"source": "b", "stem": "Drums", "at_s": 0.5, "length_ms": 100}}
+    doc["patterns"] = [{"bus": "Bass", "instrument": "sub", "at": 9, "bars": 1, "repeat": 4, "hits": [0], **pattern}]
+    return doc
+
+
+def test_a_sampled_bass_clashes_like_a_placed_one(doc):
+    found = [f for f in lint.lint(project.parse(_sampled_bass(doc))) if f.rule == "low-end-clash"]
+    assert found[0].level == "error" and "sub (sampled from b/Bass)" in found[0].message
+    # Each part is named by its index in its own list
+    assert found[0].to_dict()["placements"] == [1] and found[0].to_dict()["patterns"] == [0]
+    # Under b's own instrumental it is b's bass, at home
+    assert rules(_sampled_bass(doc, at=49)) == []
+
+
+def test_a_sampled_layer_warns_unless_tucked_or_answered(doc):
+    _sampled_bass(doc, bus="Drums", instrument="tap")
+    assert "layer" in rules(doc, "warning")
+    doc["patterns"][0]["why"] = "b's tap is the hook to come"
+    assert "layer" not in rules(doc)
+    del doc["patterns"][0]["why"]
+    doc["instruments"]["tap"].update(fx=[{"type": "highpass", "hz": 300}], gain_db=-6)
+    assert "layer" not in rules(doc)
+    # One loud hit brings it back over
+    doc["patterns"][0]["hits"] = [0, {"beat": 2, "gain_db": 6}]
+    assert "layer" in rules(doc)

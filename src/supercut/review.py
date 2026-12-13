@@ -28,7 +28,7 @@ from pcmusic.grid import Grid
 
 from . import lint as lint_
 from . import roadmap as roadmap_
-from .project import Project, save
+from .project import THROW_BUSES, Project, save
 from .render import RENDERS, arrangement, load_source, _Files
 
 REVIEWS = "reviews"
@@ -116,7 +116,7 @@ def _render_folder(project: Project, render: str) -> str:
 
 def joins(project: Project) -> list[int]:
     """Bars where a section starts or the beat is spliced: a groove or low end placed from
-    somewhere other than straight on from what played before it."""
+    somewhere other than straight on from what played before it, or a sampled one coming in."""
     out = {int(round(s.start)) for s in project.sections if s.start > 1}
     last: dict[str, tuple[str, float]] = {}
     for p in sorted(project.placements, key=lambda p: p.at):
@@ -127,6 +127,14 @@ def joins(project: Project) -> list[int]:
         if not straight and p.at > 1 and abs(p.at - round(p.at)) < 1e-6:
             out.add(int(round(p.at)))
         last[key] = (p.source, p.start - p.at)
+    # A sampled beat joins where an instrument comes in, not at each pattern it goes on through
+    ends: dict[str, float] = {}
+    for p in sorted(project.patterns, key=lambda p: p.at):
+        if project.role_of(p) not in ("groove", "low-end") or p.bars < 1:
+            continue
+        if p.at > ends.get(p.instrument, 0.0) + 1e-6 and p.at > 1 and abs(p.at - round(p.at)) < 1e-6:
+            out.add(int(round(p.at)))
+        ends[p.instrument] = max(p.end, ends.get(p.instrument, 0.0))
     return sorted(out)
 
 
@@ -228,6 +236,21 @@ def references(project: Project, bar: float, out_dir: str) -> list[str]:
         out = os.path.join(out_dir, f"bar {bar:g} - {song} {p.stem} from its bar {frm:g}.m4a")
         audio.write(out, cut, project.rate, args=["-b:a", "192k"])
         made.append(out)
+    # A pattern's raw material is its one-shot, heard with half a second of its stem either side
+    playing = {p.instrument for p in project.patterns
+               if p.at < hi and p.end > lo and project.target_bus(p.bus) not in THROW_BUSES}
+    for name in sorted(playing):
+        inst = project.instruments[name]
+        source = project.sources[inst.source]
+        stem = load_source(project, source, files, {inst.stem}).stems[inst.stem]
+        cut = stem[max(0, int((inst.at_s - 0.5) * project.rate)):
+                   int((inst.at_s + inst.length_ms / 1000 + 0.5) * project.rate)]
+        if not len(cut):
+            continue
+        out = os.path.join(out_dir, f"bar {bar:g} - {project.songs[source.song].title} {inst.stem} "
+                                    f"around the {name} sample at {inst.at_s:g} s.m4a".replace("/", "-"))
+        audio.write(out, cut, project.rate, args=["-b:a", "192k"])
+        made.append(out)
     return made
 
 
@@ -318,6 +341,9 @@ def _what(project: Project) -> str:
         note = f", shifted {', '.join(f'{x:+g}' for x in sorted(shift))} semitones" if shift else ""
         cameo = " (a cameo)" if song.cameo else ""
         lines.append(f"- {song.title}{f' by {song.artist}' if song.artist else ''}{cameo}{note}")
+    if project.patterns:
+        lines.append("\nSome parts are sampled: single sounds cut from a song and played as a new part. "
+                     "The roadmap's Sampled column says which, and which song each was cut from.")
     bpm = project.grid["bpm"]
     lines.append(f"\nThe mashup runs at {bpm:g} BPM, {clock(seconds_at(project, project.end_bar()))} long.")
     return "\n".join(lines)

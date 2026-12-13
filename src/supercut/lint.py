@@ -6,7 +6,9 @@ NIP's bell over No Comma's bass in its choruses. Intros and outros came out focu
 the middles did not. These rules catch that from the roadmap and placements alone.
 
 Rules go by each stem's role, not by its bus or name, so a filtered copy of a hook is
-still a hook (Dec 7 "fixed" its clash by carving `nip_bell_carved` with EQ). Errors block
+still a hook (Dec 7 "fixed" its clash by carving `nip_bell_carved` with EQ). A pattern
+is a part like any other, with the song and role its instrument was cut from: Elf on the
+Shelf's whole backing was sampled outside the project, so lint saw nothing. Errors block
 the render. A warning stays open until the placement or section carries a `why`, and
 an answered warning is kept, so the roadmap shows every deliberate rule break.
 """
@@ -16,7 +18,7 @@ from dataclasses import dataclass
 
 from pcmusic.grid import Grid
 
-from .project import THROW_BUSES, Placement, Project, Section
+from .project import THROW_BUSES, Pattern, Placement, Project, Section
 
 DEFAULTS = {
     # A clash shorter than this is a pickup or a tail meeting the next phrase. Pickups
@@ -46,7 +48,7 @@ class Finding:
     message: str
     start: float
     end: float
-    placements: tuple[int, ...] = ()
+    parts: tuple[Placement | Pattern, ...] = ()
     section: str | None = None
     why: str | None = None  # set when a warning has been answered
 
@@ -57,8 +59,11 @@ class Finding:
     def to_dict(self) -> dict:
         out = {"rule": self.rule, "level": self.level, "message": self.message,
                "bars": [round(self.start, 3), round(self.end, 3)]}
-        if self.placements:
-            out["placements"] = list(self.placements)
+        # Each by its index in its own list of the project file, where the maker edits it
+        for key, kind in (("placements", Placement), ("patterns", Pattern)):
+            indexes = [p.index for p in self.parts if isinstance(p, kind)]
+            if indexes:
+                out[key] = indexes
         if self.section:
             out["section"] = self.section
         if self.why:
@@ -70,16 +75,25 @@ def _settings(project: Project) -> dict:
     return {**DEFAULTS, **project.lint}
 
 
-def _sounding(project: Project) -> list[Placement]:
-    """Placements that count for clashes: not sends to a throw bus."""
-    return [p for p in project.placements if project.target_bus(p.bus) not in THROW_BUSES]
+Part = Placement | Pattern
 
 
-def _overlap(a: Placement, b: Placement) -> tuple[float, float]:
+def _name(p: Part) -> str:
+    stem = f"{p.source}/{p.stem}"
+    return f"{p.instrument} (sampled from {stem})" if isinstance(p, Pattern) else stem
+
+
+def _sounding(project: Project) -> list[Part]:
+    """Parts that count for clashes: not sends to a throw bus. A pattern counts for all its
+    bars, however few its hits."""
+    return [p for p in project.parts if project.target_bus(p.bus) not in THROW_BUSES]
+
+
+def _overlap(a: Part, b: Part) -> tuple[float, float]:
     return max(a.at, b.at), min(a.end, b.end)
 
 
-def _highpassed(p: Placement, hz: float) -> bool:
+def _highpassed(p: Part, hz: float) -> bool:
     return any(fx["type"] in ("highpass", "bandpass") and fx.get("hz", fx.get("low", 0)) >= hz for fx in p.fx)
 
 
@@ -109,8 +123,8 @@ def _clashes(project: Project, s: dict, out: list[Finding]) -> None:
                     continue
                 # Collision allows layering where the clash is the joke, each with its why
                 level = "warning" if collision else "error"
-                out.append(Finding(f"{role}-clash", level, f"{what}: {a.source}/{a.stem} and {b.source}/{b.stem}",
-                                   lo, hi, (a.index, b.index), why=_why(a, b) if collision else None))
+                out.append(Finding(f"{role}-clash", level, f"{what}: {_name(a)} and {_name(b)}",
+                                   lo, hi, (a, b), why=_why(a, b) if collision else None))
 
 
 def _layers(project: Project, s: dict, out: list[Finding]) -> None:
@@ -127,13 +141,13 @@ def _layers(project: Project, s: dict, out: list[Finding]) -> None:
                   and project.role_of(o) in LAYER_ROLES and _overlap(p, o)[1] - _overlap(p, o)[0] > 0]
         if not owners:
             continue
-        loudest = max(o.gain_db for o in owners)
-        if _highpassed(p, s["layer_highpass_hz"]) and p.gain_db <= loudest - s["layer_under_db"]:
+        loudest = max(o.level_db for o in owners)
+        if _highpassed(p, s["layer_highpass_hz"]) and p.level_db <= loudest - s["layer_under_db"]:
             continue
         out.append(Finding("layer", "warning",
-                           f"{p.source}/{p.stem} layers a {role} over {section.instrumental}'s instrumental; "
+                           f"{_name(p)} layers a {role} over {section.instrumental}'s instrumental; "
                            f"high-pass it to {s['layer_highpass_hz']:g} Hz and sit it {s['layer_under_db']:g} dB "
-                           f"under, or give a why", p.at, p.end, (p.index,), section.name, _why(p)))
+                           f"under, or give a why", p.at, p.end, (p,), section.name, _why(p)))
 
 
 def _owners(project: Project, s: dict, out: list[Finding]) -> None:
@@ -141,8 +155,8 @@ def _owners(project: Project, s: dict, out: list[Finding]) -> None:
     for p in _sounding(project):
         section = project.section_at(p.at)
         if section is None:
-            out.append(Finding("unplanned", "warning", f"{p.source}/{p.stem} starts outside every section",
-                               p.at, p.end, (p.index,), why=_why(p)))
+            out.append(Finding("unplanned", "warning", f"{_name(p)} starts outside every section",
+                               p.at, p.end, (p,), why=_why(p)))
             continue
         role, song = project.role_of(p), project.song_of(p)
         if project.songs[song].cameo:
@@ -150,7 +164,7 @@ def _owners(project: Project, s: dict, out: list[Finding]) -> None:
         owner = {"vocal": section.vocal, "low-end": section.instrumental}.get(role, song)
         if owner is not None and song != owner and project.target_bus(p.bus) != "Backing":
             out.append(Finding("owner", "warning", f"{role} from {song} in {section.name}, which {owner} owns",
-                               p.at, p.end, (p.index,), section.name, _why(p, section)))
+                               p.at, p.end, (p,), section.name, _why(p, section)))
 
 
 def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
@@ -216,11 +230,11 @@ def _songs(project: Project, s: dict, out: list[Finding]) -> None:
         in_bookend = p.at < 1 + bookend or p.end > end - bookend
         if project.tone == "deadpan" and not in_bookend:
             out.append(Finding("cameo", "warning", f"{song.id} in the middle; deadpan keeps jokes to the bookends",
-                               p.at, p.end, (p.index,), why=_why(p)))
+                               p.at, p.end, (p,), why=_why(p)))
         elif seconds > s["cameo_seconds"]:
             out.append(Finding("cameo", "warning",
                                f"{song.id} plays {seconds:.1f} s; a cameo beyond the pair stays a cue under "
-                               f"{s['cameo_seconds']:g} s", p.at, p.end, (p.index,), why=_why(p)))
+                               f"{s['cameo_seconds']:g} s", p.at, p.end, (p,), why=_why(p)))
 
 
 def _shape(project: Project, s: dict, out: list[Finding]) -> None:
@@ -242,7 +256,7 @@ def _shape(project: Project, s: dict, out: list[Finding]) -> None:
         if len(events) > s["busy_per_8"]:
             out.append(Finding("busy", "warning",
                                f"{len(events)} cuts under a bar in bars {bar:g}–{bar + 7:g}",
-                               bar, bar + 8, tuple(p.index for p in inside), why=_why(*inside)))
+                               bar, bar + 8, tuple(inside), why=_why(*inside)))
         bar += 8
 
 

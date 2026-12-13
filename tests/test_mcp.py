@@ -104,3 +104,27 @@ def test_a_source_by_bar(rendered):
     assert found["roles"]["Vocals"] == "vocal"
     # Noise on every beat: each stem sounds in every bar
     assert all(level > -50 for row in found["rows"] for level in row[2:])
+
+
+@needs_ffmpeg
+def test_one_shots_go_straight_into_an_instrument(rendered, tmp_path):
+    path, doc = rendered
+    project.save(str(path), doc)
+    found, failed = call("one_shots", project=str(path), source="a", stem="Drums", start=2, end=4, count=3)
+    assert not failed and 1 <= len(found["rows"]) <= 3 and found["role"] == "groove"
+    cut = dict(zip(found["columns"], found["rows"][0]))
+    assert 2 <= round(cut["bar"], 1) < 4 and cut["length_ms"] <= 500 and cut["pitch"] is None
+    doc = {**doc, "instruments": {"hit": {"source": "a", "stem": "Drums", "at_s": cut["at_s"], "length_ms": cut["length_ms"]}},
+           "patterns": [{"bus": "Drums", "instrument": "hit", "at": 1, "bars": 1, "hits": [0.5]}]}
+    sampled = path.parent / "sampled.json"
+    project.save(str(sampled), doc)
+    report, failed = call("render", project=str(sampled), name="a1", start=1, end=2)
+    assert not failed and report["partial"]
+    text, failed = call("one_shots", project=str(path), source="a", stem="Cowbell")
+    assert failed and "no stem Cowbell" in text
+
+
+def test_the_maker_is_told_to_sample_in_the_project():
+    init = talk({"method": "initialize", "params": {}})[0]["result"]
+    assert "one_shots" in init["instructions"] and "patterns" in init["instructions"]
+    assert "one_shots" in mcp.STEPS["place"]
