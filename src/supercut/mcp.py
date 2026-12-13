@@ -26,6 +26,12 @@ from . import roadmap as roadmap_
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
+# The maker works in its own folder, so it is given the docs' full paths and reads them with its
+# own read tool. --project runs Supercut from its checkout, where docs/ sits beside src/
+DOCS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "docs")
+CRAFT = os.path.join(DOCS, "craft.md")
+FIELDS = os.path.join(DOCS, "project.md")
+
 INSTRUCTIONS = (
     "Supercut makes mashups. A mashup is a project file, JSON, that you edit with your own edit "
     "tool: songs, sources (each song's stems and grid), sections (the roadmap) and placements (bars "
@@ -45,7 +51,9 @@ INSTRUCTIONS = (
     "subagents, and exports the approved render. Write the whole roadmap before rendering, and "
     "make check pass first: errors block a render, and a warning stays open until its placement "
     "or pattern carries a why. Never ask a reviewer which song a sound comes from; the roadmap says. The "
-    "make_mashup prompt sets out the steps for the project's setup."
+    "make_mashup prompt sets out the steps for the project's setup. "
+    f"Before planning a mashup, read {CRAFT}, on choosing stems, tempo, key, structure and levels. "
+    f"{FIELDS} has every field of the project file."
 )
 
 # The reviewer subagents in opencode/agents, one per model, the usual choice first. Which one
@@ -146,7 +154,7 @@ TOOLS = [
 ]
 
 STEPS = {
-    "plan": "Write the plan: songs, sources and sections, the roadmap, with a purpose for each section. "
+    "plan": f"Read {CRAFT}, and {FIELDS} for the project file's fields. Then write the plan: songs, sources and sections, the roadmap, with a purpose for each section. "
             "Use source to see where each song's parts fall. Run check and roadmap until check has no errors.",
     "plan_review": "Make a structure packet for the plan, hand it to " + STRUCTURE + ", record its reply and "
                    "answer every flag. Change the plan for each accepted flag and review the plan again until it passes.",
@@ -155,7 +163,7 @@ STEPS = {
              "instruments and play them with patterns. A script of your own may make single sounds, such as "
              "syllables for a sentence mix, added as a source; the part they play stays in patterns. Run check until it has no errors and every "
              "warning carries a why. Audition the parts you are unsure of with a short render, start and end set.",
-    "render": "Render the whole mashup, v1 first, then v2 and on.",
+    "render": "Set master.target, then render the whole mashup, v1 first, then v2 and on.",
     "review": "Make a listen packet for the render, hand it to " + LISTENER + ", record its reply and answer every "
               "flag.{structure}",
     "fix": "If you accepted a flag, fix it in the project, render the next version, and make its listen packet "

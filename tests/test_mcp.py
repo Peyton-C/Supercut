@@ -1,6 +1,7 @@
 """The MCP server's protocol and tools, spoken to over in-memory streams."""
 import io
 import json
+import os
 
 import pytest
 
@@ -122,6 +123,13 @@ def test_one_shots_go_straight_into_an_instrument(rendered, tmp_path):
     assert not failed and report["partial"]
     text, failed = call("one_shots", project=str(path), source="a", stem="Cowbell")
     assert failed and "no stem Cowbell" in text
+
+
+def test_the_maker_is_pointed_at_docs_that_are_there():
+    init = talk({"method": "initialize", "params": {}})[0]["result"]
+    for doc in (mcp.CRAFT, mcp.FIELDS):
+        assert os.path.isabs(doc) and os.path.exists(doc)
+        assert doc in init["instructions"] and doc in mcp.STEPS["plan"]
 
 
 def test_the_maker_is_told_to_sample_in_the_project():

@@ -60,3 +60,5 @@ The server writes each call's size and time to stderr, which opencode-audio keep
 
 ## Prompt
 `make_mashup` sets out the steps from plan to export for the project's setup, with the review steps the setup needs. It takes the project's path and an optional brief.
+
+The first step has the maker read [craft.md](craft.md) and [project.md](project.md), by their full paths in your checkout. Allow opencode-audio to read that folder if it asks. Say where your stems are in the brief.
