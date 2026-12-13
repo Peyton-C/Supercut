@@ -36,8 +36,11 @@ INSTRUCTIONS = (
     "\"length_ms\": 260}} and \"patterns\": [{\"bus\": \"Drums\", \"instrument\": \"kick\", \"at\": 5, "
     "\"bars\": 1, \"repeat\": 8, \"hits\": [0, {\"beat\": 2, \"gain_db\": -3, \"pan\": 0.2}]}], the beats from the "
     "pattern's start. An instrument with a pitch, a MIDI note, plays \"notes\": [[beat, beats, pitch]] in "
-    "place of hits. Keep sampled parts in the project file: one baked to audio by a script of your own "
-    "is one lint and the reviewers cannot see into, and no one can edit. Bars count from 1, beats from 0. Supercut "
+    "place of hits. A sound Supercut cannot make, such as a sung syllable stretched and re-pitched for a "
+    "sentence mix, or speech, you may make with a script of your own: save each as a short file in the "
+    "project's folder with the script beside it, add them as a source whose song is the one they were cut "
+    "from, and play them with patterns. Make sounds that way, never whole parts: a part baked to one long "
+    "file is one lint and the reviewers cannot see into, and no one can edit. Bars count from 1, beats from 0. Supercut "
     "checks the file against the craft rules, renders it, makes review packets for the reviewer "
     "subagents, and exports the approved render. Write the whole roadmap before rendering, and "
     "make check pass first: errors block a render, and a warning stays open until its placement "
@@ -149,7 +152,8 @@ STEPS = {
                    "answer every flag. Change the plan for each accepted flag and review the plan again until it passes.",
     "place": "Place the stems: placements, windows, gains and fades. Where a section wants a part no song "
              "plays, or a stem too busy or too dirty to loop, sample it: find cuts with one_shots, name them in "
-             "instruments and play them with patterns. Never bake a part with a script of your own. Run check until it has no errors and every "
+             "instruments and play them with patterns. A script of your own may make single sounds, such as "
+             "syllables for a sentence mix, added as a source; the part they play stays in patterns. Run check until it has no errors and every "
              "warning carries a why. Audition the parts you are unsure of with a short render, start and end set.",
     "render": "Render the whole mashup, v1 first, then v2 and on.",
     "review": "Make a listen packet for the render, hand it to " + LISTENER + ", record its reply and answer every "

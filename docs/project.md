@@ -41,6 +41,23 @@ A source is a song's stems on its own grid. It is either a stem file or a multit
 
 A role is `groove`, `low-end`, `hook`, `pad`, `vocal` or `fx`. Lint works from roles, so set them by what a part does: NI's Other slot is often a pad, not a hook.
 
+### Samples made elsewhere
+A source can be any audio, so a sound Supercut cannot make, such as a syllable stretched and re-pitched for a sentence mix, or text to speech, comes in as a short file of its own:
+
+```json
+"syllables": {
+  "song": "gecs",
+  "folder": "samples",
+  "stems": {"eh": "eh.wav", "lf": "lf.wav"},
+  "roles": {"eh": "vocal", "lf": "vocal"},
+  "grid": {"bpm": 112, "beat_zero": 0}
+}
+```
+
+Give it the `song` it was cut from, so lint does not count it as a clash with that song's own vocal. Audio from anywhere else gets a song of its own, marked `cameo`. Cut an instrument from each stem, play it with patterns, and gate the line it replaces with a window, the pattern marked `after_windows`.
+
+Bake sounds, not parts. Lint and the reviewers cannot see into a part rendered to one long file, and a change to it means making it again. Keep the script that makes the samples in the project's folder.
+
 ## Sections
 Write every section before placing anything. Lint blocks a render without them.
 

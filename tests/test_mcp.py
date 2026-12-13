@@ -128,3 +128,6 @@ def test_the_maker_is_told_to_sample_in_the_project():
     init = talk({"method": "initialize", "params": {}})[0]["result"]
     assert "one_shots" in init["instructions"] and "patterns" in init["instructions"]
     assert "one_shots" in mcp.STEPS["place"]
+    # Samples made outside are welcome, whole parts are not
+    for text in (init["instructions"], mcp.STEPS["place"]):
+        assert "script of your own" in text and "syllable" in text

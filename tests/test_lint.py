@@ -148,3 +148,15 @@ def test_a_sampled_layer_warns_unless_tucked_or_answered(doc):
     # One loud hit brings it back over
     doc["patterns"][0]["hits"] = [0, {"beat": 2, "gain_db": 6}]
     assert "layer" in rules(doc)
+
+
+def test_a_syllable_made_elsewhere_is_its_songs_own_vocal(doc):
+    doc["sources"]["syllables"] = {"song": "b", "folder": "samples", "stems": {"eh": "eh.wav"}, "roles": {"eh": "vocal"},
+                                   "grid": {"bpm": 120.0, "beat_zero": 0.0}}
+    doc["instruments"] = {"eh": {"source": "syllables", "stem": "eh", "at_s": 0, "length_ms": 300}}
+    doc["patterns"] = [{"bus": "Vocals", "instrument": "eh", "at": 12, "bars": 1, "hits": [0], "after_windows": True}]
+    doc["windows"] = [{"buses": "Vocals", "start": 12, "end": 12.25, "gain_db": -90}]
+    assert rules(doc) == []
+    # Said to be the other song's, it clashes with the lead
+    doc["sources"]["syllables"]["song"] = "a"
+    assert "vocal-clash" in rules(doc, "error")
