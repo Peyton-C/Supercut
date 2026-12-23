@@ -40,7 +40,7 @@ A source is a song's stems on its own grid. It is either a stem file or a multit
 | `roles` | Each stem's role. Drums, Bass, Other and Vocals default to groove, low-end, hook and vocal, and every other stem must say |
 | `like` | Another source whose files, grid and roles this one borrows, so a shifted copy is `{"like": "nip", "semitones": -3}` |
 
-A role is `groove`, `low-end`, `hook`, `pad`, `vocal` or `fx`. Lint works from roles, so set them by what a part does: NI's Other slot is often a pad, not a hook.
+A role is `groove`, `low-end`, `hook`, `pad`, `vocal` or `fx`. Lint works from roles, so set them by what a part does. Use `hook` for any lead or melodic instrument, including a 4-stem `Other` slot that carries the song's synths, guitars, keys or chords. Only mark a stem `pad` when it is genuinely a sparse, sustained background texture with no lead melody.
 
 ### Samples made elsewhere
 A source can be any audio, so a sound Supercut cannot make, such as a syllable stretched and re-pitched for a sentence mix, or text to speech, comes in as a short file of its own:

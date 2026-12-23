@@ -41,7 +41,7 @@ DEFAULTS = {
 }
 
 CLASH_ROLES = {"low-end": "two songs' low end at once", "vocal": "two lead vocals at once",
-               "hook": "two songs' hooks at once"}
+               "hook": "two songs' lead instruments/hooks at once"}
 LAYER_ROLES = ("groove", "hook", "pad")
 
 

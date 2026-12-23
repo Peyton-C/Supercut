@@ -42,12 +42,20 @@ Measure how much of the vocal is in the instrumental's scale at each shift from 
 - End on the climax or just after it. A long epilogue deflates it.
 
 ## One owner
-One song owns the groove and the low end at a time, and one voice leads.
+One song owns the groove, the low end and the lead instruments at a time, and one voice leads.
 
+- Do not overlap lead or melodic instruments from both songs. Two leads fight unless they happen to fit together, which is rare; if one song's riff sits over the other's beat, mute the beat song's own leads or trade them in separate phrases.
 - A signature riff is an event, not wallpaper. Mute it in dense verses and bring it back for turnarounds and climaxes.
-- To lay one song's riff over the other's beat, drop the riff's own drums and bass, high-pass it at 250 to 300 Hz and sit it under.
+- To lay one song's riff over the other's drums and bass, drop the riff's own drums and bass, high-pass it at 250 to 300 Hz and sit it under.
 - Trade vocal phrases, or push the second voice onto Backing.
 - Stay with two songs. A lyric that names a third is not a reason to cut to it. A cue of a few seconds at either end is plenty.
+
+## Sampling
+Do not invent sampling tricks when the raw stems already lock straight. Reach for one-shots and patterns when borrowing a drum kit, bass tone or synth timbre bridges the two songs better than placing stems alone.
+
+- Drums, bass tones and neutral textures adapt freely to the other song's pattern. Iconic melodic riffs usually belong intact, as a quote, turnaround or climax.
+- Only reprogram a recognizable lead instrument into the other song's notes when the new pattern is immediately recognizable on its own. Setting an iconic lead to a subtle part like a bassline leaves the listener recognizing the sound while hearing it play the wrong notes.
+- Audition a re-sequenced part in 4 to 8 bars before building on it, and drop it if it sounds like a trick rather than the two songs locking.
 
 ## Joins
 - Carry something across every cut between loud and quiet: a quiet bed, a one-bar fill, or a reverb or cymbal tail.

@@ -11,7 +11,7 @@ A pattern is a part like a placement, with the song and role its instrument was 
 | `no-roadmap`, `gap`, `overlap` | Error | No sections, or sections that leave a gap or overlap |
 | `low-end-clash` | Error | Two songs' low end at once |
 | `vocal-clash` | Error | Two songs' lead vocals at once |
-| `hook-clash` | Error | Two songs' hooks at once |
+| `hook-clash` | Error | Two songs' hooks or lead instruments at once |
 | `layer` | Warning | A groove, hook or pad from the song that does not own the section's instrumental, unless high-passed to 250 Hz and 4 dB under the owner |
 | `owner` | Warning | A vocal or low end from a song other than the section's owner |
 | `unplanned` | Warning | A placement or pattern with more than half a bar outside every section |
