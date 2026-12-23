@@ -160,3 +160,80 @@ def test_a_syllable_made_elsewhere_is_its_songs_own_vocal(doc):
     # Said to be the other song's, it clashes with the lead
     doc["sources"]["syllables"]["song"] = "a"
     assert "vocal-clash" in rules(doc, "error")
+
+
+def test_pickups_do_not_trigger_false_owner_or_unplanned_warnings(doc):
+    # Vocal pickup 0.3 bars early into Chorus 1 (owned by b) should not flag owner
+    doc["placements"][5]["at"] = 48.7
+    doc["placements"][5]["from"] = 0.7
+    assert rules(doc) == []
+    # Pickup 0.3 bars before bar 1 should not trigger unplanned
+    doc["placements"][0]["at"] = 0.7
+    doc["placements"][0]["bars"] = 48.3
+    assert "unplanned" not in rules(doc)
+
+
+def test_long_placement_spanning_sections_is_checked_in_every_section(doc):
+    # a's drums run straight from bar 1 across bar 49 into Verse 2 (which b owns)
+    doc["placements"][0]["bars"] = 64
+    found = [f for f in lint.lint(project.parse(doc)) if f.rule == "layer"]
+    assert found and found[0].section == "Verse 2" and found[0].start == 49
+    # Lead vocal placed inside Intro (which declares vocal: null) flags owner
+    doc["placements"].append({"bus": "Vocals", "source": "a", "stem": "Vocals", "at": 1, "from": 1, "bars": 4})
+    assert "owner" in rules(doc, "warning")
+
+
+def test_third_song_can_be_answered_with_lint_why(doc):
+    doc["songs"]["c"] = {"title": "Gamma"}
+    assert "third-song" in rules(doc, "warning")
+    doc["lint"] = {"third_song_why": "deliberate three-way mashup"}
+    assert "third-song" not in rules(doc)
+
+
+def test_busy_expands_repeats(doc):
+    doc["placements"].append({"bus": "Other", "source": "a", "stem": "Lead", "at": 17, "from": 17,
+                              "bars": 0.25, "repeat": 10})
+    assert "busy" in rules(doc, "warning")
+
+
+def test_hyperactivity_warnings_explain_why(doc):
+    doc["sections"][2:3] = [
+        {"name": "Chorus 1a", "start": 33, "bars": 8, "vocal": "a", "instrumental": "a"},
+        {"name": "Chorus 1b", "start": 41, "bars": 8, "vocal": "b", "instrumental": "a"},
+    ]
+    doc["placements"].append({"bus": "Drums", "source": "b", "stem": "Drums", "at": 17, "from": 17, "bars": 8})
+    doc["placements"].append({"bus": "Other", "source": "a", "stem": "Lead", "at": 17, "from": 17,
+                              "bars": 0.25, "repeat": 10})
+    findings = {f.rule: f.message for f in lint.lint(project.parse(doc))}
+    for rule in ("short-block", "layer", "busy"):
+        assert "hyperactive" in findings[rule].lower(), f"{rule}: {findings[rule]}"
+
+
+def test_runtime_window_scales_from_source_lengths(doc, tmp_path):
+    import json
+    # Two long sources: 260 s and 320 s at 120 BPM (analysis JSONs, no audio files needed)
+    for sid, dur in (("a", 260.0), ("b", 320.0)):
+        ana = tmp_path / f"{sid}.analysis.json"
+        ana.write_text(json.dumps({"schema": "pcmusic.analysis", "version": 2,
+                                   "recording": {"file": f"{sid}.wav", "sha256": "0", "duration": dur},
+                                   "grid": {"bpm": 120.0, "beat_zero": 0.0}}))
+        doc["sources"][sid]["analysis"] = str(ana)
+    # 140 bars at 120 BPM = 280 s (4:40): would fail hardcoded 2:30-3:30, passes scaled 2:30-5:20
+    doc["bars"] = 140
+    path = tmp_path / "project.json"
+    project.save(str(path), doc)
+    assert "runtime" not in [f.rule for f in lint.lint(project.load(str(path)))]
+    # 180 bars = 360 s (6:00): still warns above 5:20 and notes it was scaled
+    doc["bars"] = 180
+    project.save(str(path), doc)
+    rt = [f for f in lint.lint(project.load(str(path))) if f.rule == "runtime"]
+    assert rt and "scaled from the sources" in rt[0].message
+
+
+def test_layer_evaluates_gain_curve_within_the_overlap(doc):
+    # Owner drums play at 0 dB in bars 1..16, then duck to -18 dB in bars 17..48
+    doc["placements"][0]["gain_curve"] = {"steps": [[1, 0], [17, -18]]}
+    # Guest drums at -5 dB in bars 17..25 are louder than the owner's -18 dB there, even though owner hit 0 dB earlier
+    doc["placements"].append({"bus": "Drums", "source": "b", "stem": "Drums", "at": 17, "from": 17, "bars": 8,
+                              "gain_db": -5, "fx": [{"type": "highpass", "hz": 300}]})
+    assert "layer" in rules(doc, "warning")

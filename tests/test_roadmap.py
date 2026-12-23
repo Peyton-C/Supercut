@@ -15,6 +15,18 @@ def test_markdown_shows_answered_breaks(doc):
     text = roadmap.markdown(p, lint.lint(p))
     assert "| Intro | 1–8 | 0:00.0–0:16.0 | none | Alpha |" in text
     assert "fakeout: the reveal lands on the first drop" in text
+    # section.why already answered fakeout, so it must not be duplicated in the cell
+    assert text.count("the reveal lands on the first drop") == 1
+
+
+def test_sub_bar_section_formats_forward(doc):
+    doc["sections"] = [
+        {"name": "Pickup", "start": 1, "bars": 0.5, "vocal": None, "instrumental": "a"},
+        {"name": "Body", "start": 1.5, "bars": 7.5, "vocal": "b", "instrumental": "a"},
+    ]
+    text = roadmap.markdown(project.parse(doc))
+    assert "| Pickup | 1–1.5 |" in text
+    assert "| Body | 1.5–9 |" in text
 
 
 def test_a_sampled_column_only_with_patterns(doc):

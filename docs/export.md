@@ -27,12 +27,13 @@ The project's `export` object sets them.
 | Field | Default |
 | --- | --- |
 | `key` | None, it must be given: `Dbm`, `C#`, `8A` |
-| `artist` | The project's `artist`, or the core songs' artists joined with `&` |
+| `artist` | The project's `artist`, or the core songs' artists deduplicated and joined with `&` |
 | `album` | Mashups |
 | `year` | This year |
 | `genre` | Mashup |
+| `filename` | Optional file name override on disk |
 
-The title is the project's with ` (Mashup)` after it, and the BPM is the mashup grid's.
+The title tag is the project's `title` with ` (Mashup)` after it, untouched so characters such as `*`, `?` and `/` stay in the tags. File names on disk replace `/ \ : * ? " < > |` with `_` so deliverables copy cleanly to FAT32 and exFAT DJ drives. The BPM is the mashup grid's.
 
 ## bejeweled
 bejeweled runs in its own environment, so Supercut needs none of its dependencies. Supercut finds its checkout beside its own, or at `SUPERCUT_BEJEWELED`. bejeweled's config sets the stem file's codec and colours, and its comment reads `bejeweled <version> | source: supercut`.

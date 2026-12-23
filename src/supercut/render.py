@@ -25,8 +25,17 @@ RENDERS = "renders"
 # A shot is shifted and filtered with this many seconds of its stem either side, so
 # neither rings against the cut
 SHOT_MARGIN = 0.25
+# Auditions include this many bars before start so reverbs, throws and envelopes settle across the join
+PRE_ROLL_BARS = 4.0
 # The arrangement's name for what patterns play, which no source in a project can share
 PATTERNS = "\0patterns"
+
+
+def check_name(name: str, label: str = "render name") -> str:
+    """Refuse empty names or paths that would escape renders/ or reviews/."""
+    if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\\" in name or "\0" in name:
+        raise ValueError(f"invalid {label} {name!r}: use a simple folder name such as v1")
+    return name
 
 
 class Blocked(RuntimeError):
@@ -180,6 +189,20 @@ def _throw_bus(project: Project, p: Placement) -> str:
     return p.throw.get("bus") or THROW_BY_ROLE.get(project.role_of(p), "Other Throws")
 
 
+def _throw_fx(fx: list[dict], frac: float) -> list[dict]:
+    """Continue any sweep FX from `frac` of the way through the placement instead of restarting it."""
+    if not fx or frac <= 0:
+        return fx
+    out = []
+    for f in fx:
+        if f["type"] == "sweep":
+            start = f["start_hz"] * (f["end_hz"] / f["start_hz"]) ** frac
+            out.append({**f, "start_hz": start})
+        else:
+            out.append(f)
+    return out
+
+
 def _place(project: Project, arrangement: arrange.Arrangement, p: Placement) -> None:
     base = _options(p)
     for r in range(p.repeat):
@@ -191,8 +214,9 @@ def _place(project: Project, arrangement: arrange.Arrangement, p: Placement) -> 
             # A throw sends the placement's tail, or the bars it names, to a hall
             bars = min(p.throw.get("bars", p.bars), p.bars)
             offset = p.bars - bars
+            throw_fx = effect(_throw_fx(p.fx, offset / p.bars)) if offset > 0 else base["effect"]
             throw = {**base, "gain_db": p.gain_db + p.throw.get("gain_db", 0.0),
-                     "effect": _chain(base["effect"], automation(project, p.gain_curve, at + offset))}
+                     "effect": _chain(throw_fx, automation(project, p.gain_curve, at + offset))}
             arrangement.place(_throw_bus(project, p), p.source, p.stem, at + offset, p.start + offset, bars,
                               **throw)
 
@@ -338,6 +362,9 @@ def render(project: Project, name: str, *, start: float | None = None, end: floa
     Lint errors block it. A full render is mastered by default and an audition is not,
     since mastering takes several passes of FFmpeg.
     """
+    check_name(name)
+    if start is not None and end is not None and end <= start:
+        raise ValueError(f"end bar ({end:g}) must be after start bar ({start:g})")
     findings = lint_.lint(project)
     if check and lint_.blocking(findings):
         raise Blocked(lint_.blocking(findings))
@@ -350,39 +377,59 @@ def render(project: Project, name: str, *, start: float | None = None, end: floa
     partial = start is not None or end is not None
     do_master = not partial if do_master is None else do_master
 
-    arr = arrangement(project, start, end)
+    # Include a pre-roll before start so throws, reverbs and dynamics settle across the bar line,
+    # then slice buses to [roll, end) before mixchain so its percentile sidechains read active audio
+    # instead of 95% silence from the rest of the song.
+    roll_bar = min(start, max(1.0, start - PRE_ROLL_BARS)) if start is not None else None
+    arr = arrangement(project, roll_bar, end)
     buses = arr.render()
+    total = arr.length()
+    roll_sample = min(total, _bar_sample(project, roll_bar)) if roll_bar is not None else 0
+    first = min(total, _bar_sample(project, start)) if start is not None else 0
+    last = min(total, _bar_sample(project, end)) if end is not None else total
+    if last <= first:
+        raise ValueError(f"bar range [{start if start is not None else 1:g}, {end if end is not None else project.end_bar():g}) "
+                         "holds no audio in this project")
+
     # A project's own buses fold into the mix chain's, after their windows have run
     folded: dict[str, np.ndarray] = {}
     for bus, samples in buses.items():
+        sliced = samples[roll_sample:last]
         target = project.target_bus(bus)
-        folded[target] = samples if target not in folded else folded[target] + samples
-    curve = arr.curve(project.curve) if project.curve else None
-    vocal_curve = arr.curve(project.vocal_curve) if project.vocal_curve else None
+        folded[target] = sliced.copy() if target not in folded else folded[target] + sliced
+    if not folded:
+        folded["Drums"] = np.zeros((last - roll_sample, 2), np.float32)
+    curve = arr.curve(project.curve)[roll_sample:last] if project.curve else None
+    vocal_curve = arr.curve(project.vocal_curve)[roll_sample:last] if project.vocal_curve else None
     stems = mixchain.chain(folded, project.rate, mix_settings(project), curve=curve, vocal_curve=vocal_curve)
     premaster = mixchain.premaster(stems)
 
-    # Crop after the mix chain, so its envelopes and reverbs have the bars before to run on
-    first = _bar_sample(project, start) if start is not None else 0
-    last = _bar_sample(project, end) if end is not None else len(premaster)
-    stems = {k: v[first:last] for k, v in stems.items()}
-    premaster = premaster[first:last]
+    # Crop the pre-roll off after the mix chain
+    crop = first - roll_sample
+    if crop > 0:
+        stems = {k: v[crop:] for k, v in stems.items()}
+        premaster = premaster[crop:]
 
     folder = project.resolve(os.path.join(RENDERS, name))
     os.makedirs(folder, exist_ok=True)
     audio.write(os.path.join(folder, "premaster.wav"), premaster, project.rate)
     for stem, samples in stems.items():
         audio.write(os.path.join(folder, f"{stem}.wav"), samples, project.rate)
-    report = {"project_sha256": project.digest(), "partial": partial,
-              "bars": [start or 1, end or project.end_bar()], "seconds": round(len(premaster) / project.rate, 3),
+    report = {"project_sha256": project.digest(), "partial": partial, "mastered": do_master,
+              "bars": [start if start is not None else 1, end if end is not None else project.end_bar()],
+              "seconds": round(len(premaster) / project.rate, 3),
               "findings": lint_.report(findings)}
+    master_path = os.path.join(folder, "master.wav")
     mastered = None
     if do_master:
         settings, target, ceiling = master_settings(project)
         mastered, loud = master.master(premaster, project.rate, settings, target=target, ceiling=ceiling)
-        audio.write(os.path.join(folder, "master.wav"), mastered, project.rate, codec="pcm_s24le")
+        audio.write(master_path, mastered, project.rate, codec="pcm_s24le")
         report["loudness"] = {"integrated": round(loud.integrated, 2), "range": round(loud.range, 2),
                              "true_peak": round(loud.true_peak, 2)}
+    elif os.path.exists(master_path):
+        # Never leave a stale master.wav from an earlier mastered render under the same name
+        os.remove(master_path)
     with open(os.path.join(folder, "render.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     return Render(folder, stems, premaster, mastered, report)

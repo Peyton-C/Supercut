@@ -17,7 +17,7 @@ has_bejeweled = pytest.mark.skipif(
 
 
 def approve(path, doc, **changes):
-    project.save(str(path), {**doc, "approved": "v1", "export": {"key": "Am", "year": "2026"}, **changes})
+    project.save(str(path), {**doc, "setup": 1, "approved": "v1", "export": {"key": "Am", "year": "2026"}, **changes})
     return project.load(str(path))
 
 
@@ -25,6 +25,10 @@ def approve(path, doc, **changes):
 def test_only_an_approved_render_exports(rendered, tmp_path):
     path, doc = rendered
     project.save(str(path), doc)
+    with pytest.raises(export.ExportError, match="has not been approved"):
+        export.check(project.load(str(path)), "v1", str(tmp_path))
+    # Hand-editing approved in setup 2 without passing the listen review is refused too
+    project.save(str(path), {**doc, "setup": 2, "approved": "v1", "export": {"key": "Am"}})
     with pytest.raises(export.ExportError, match="has not passed review"):
         export.check(project.load(str(path)), "v1", str(tmp_path))
 
@@ -52,6 +56,19 @@ def test_the_key_is_given_not_guessed(rendered, tmp_path):
         export.check(p, "v1", str(tmp_path))
 
 
+def test_unsafe_title_sanitizes_filename_but_keeps_display_tag(doc, tmp_path):
+    doc["title"] = "Ni**as in Paris x No Comma"
+    doc["songs"]["a"]["artist"] = "Same Artist"
+    doc["songs"]["b"]["artist"] = "Same Artist"
+    doc["export"] = {"key": "Am"}
+    p = project.parse(doc)
+    assert export.tags(p)["title"] == "Ni**as in Paris x No Comma (Mashup)"
+    assert export.tags(p)["artist"] == "Same Artist"
+    where = export.paths(p, str(tmp_path))
+    assert os.path.basename(where.mp3) == "Ni__as in Paris x No Comma (Mashup).mp3"
+    assert os.path.basename(where.stem_file) == "Ni__as in Paris x No Comma (Mashup).stem.mp4"
+
+
 @needs_ffmpeg
 @has_bejeweled
 def test_exports_the_four_deliverables(rendered, tmp_path):
@@ -72,3 +89,12 @@ def test_exports_the_four_deliverables(rendered, tmp_path):
     # A second export will not write over the first without being told to
     with pytest.raises(export.ExportError, match="already in the music folder"):
         export.export(approve(path, doc), "v1", music=str(tmp_path))
+    # Exporting with no artist omits the MP3 artist tag instead of writing "None"
+    no_artist = {**doc, "songs": {"a": {"title": "Alpha"}, "b": {"title": "Beta"}},
+                 "title": "Ni**as in Paris x Beta"}
+    out2 = tmp_path / "no_artist"
+    report2 = export.export(approve(path, no_artist), "v1", music=str(out2))
+    tags2 = ffmpeg.probe(report2["written"]["mp3"])["format"]["tags"]
+    assert tags2["title"] == "Ni**as in Paris x Beta (Mashup)"
+    assert "artist" not in tags2
+    assert os.path.basename(report2["written"]["mp3"]) == "Ni__as in Paris x Beta (Mashup).mp3"

@@ -108,3 +108,64 @@ def test_sampler_problems_name_their_path(doc, change, at):
     with pytest.raises(project.ProjectError) as e:
         project.parse(doc)
     assert any(problem.startswith(at) for problem in e.value.problems), e.value.problems
+
+
+@pytest.mark.parametrize("change, at", [
+    (lambda d: d.update(grid={}), "grid:"),
+    (lambda d: d["grid"].update(bpm=-120), "grid:"),
+    (lambda d: d["sources"]["a"]["grid"].update(bpm=0), "sources.a.grid:"),
+    (lambda d: d["sources"]["a"].update(grid={}), "sources.a.grid:"),
+    (lambda d: d["placements"][0].update(fx=[{"type": "highpass", "hz": None}]), "placements[0].fx[0].hz"),
+    (lambda d: d["placements"][0].update(fx=[{"type": "highpass", "hz": 30000}]), "placements[0].fx[0].hz"),
+    (lambda d: d["placements"][0].update(fx=[{"type": "bandpass", "low": 1000, "high": 500}]), "placements[0].fx[0]:"),
+    (lambda d: d["placements"][0].update(fx=[{"type": "shelf", "hz": 1000, "gain_db": 2, "high": "yes"}]),
+     "placements[0].fx[0].high"),
+    (lambda d: d["placements"][0].update(fx=[{"type": "sweep", "start_hz": 0, "end_hz": 1000}]),
+     "placements[0].fx[0].start_hz"),
+    (lambda d: d["placements"][0].update(throw={"bars": 0}), "placements[0].throw.bars"),
+    (lambda d: d["placements"][0].update(throw={"bars": None}), "placements[0].throw.bars"),
+    (lambda d: d["placements"][0].update(throw={"bus": "Other"}), "placements[0].throw.bus"),
+    (lambda d: d.update(lint={"min_block_bars": 8}), "lint.min_block_bars"),
+    (lambda d: d.update(lint={"overlap_bars": None}), "lint.overlap_bars"),
+    (lambda d: d.update(lint={"runtime": 180}), "lint.runtime"),
+    (lambda d: d.update(mix={"bad_knob": 1}), "mix.bad_knob"),
+    (lambda d: d.update(mix={"presence": [3000, 1]}), "mix.presence"),
+    (lambda d: d.update(mix={"vocal_detection": "peak_ish"}), "mix.vocal_detection"),
+    (lambda d: d.update(master={"target_lufs": -10}), "master.target_lufs"),
+    (lambda d: d.update(master={"oversample": 0}), "master.oversample"),
+    (lambda d: d.update(export={"key": "H#m"}), "export.key"),
+    (lambda d: d.update(rate=0), "rate:"),
+    (lambda d: d.update(bars=0), "bars:"),
+])
+def test_deep_validation_catches_bad_values_at_parse_time(doc, change, at):
+    change(doc)
+    with pytest.raises(project.ProjectError) as e:
+        project.parse(doc)
+    assert any(problem.startswith(at) for problem in e.value.problems), e.value.problems
+
+
+def test_bandpass_and_shelf_fx_validate_cleanly(doc):
+    doc["placements"][0]["fx"] = [
+        {"type": "bandpass", "low": 200, "high": 2000, "order": 2},
+        {"type": "shelf", "hz": 8000, "gain_db": 1.5, "high": True, "slope": 0.7},
+    ]
+    p = project.parse(doc)
+    assert len(p.placements[0].fx) == 2
+
+
+def test_non_audio_edits_leave_sound_digest_unchanged(doc):
+    base = project.sound_digest(doc)
+    edited = dict(doc, title="Ni**as in Paris x No Comma", artist="A & B", tone="deadpan",
+                  lint={"runtime_why": "longer sources"})
+    edited["songs"] = {"a": {"title": "Alpha", "artist": "New Artist"}, "b": {"title": "Beta", "artist": "B"}}
+    edited["placements"] = [dict(p, why="note") for p in doc["placements"]]
+    edited["sections"] = [dict(s, purpose="updated purpose", why="deliberate") for s in doc["sections"]]
+    assert project.sound_digest(edited) == base
+    # Changing actual audio still invalidates the digest
+    changed = dict(doc, curve=[[1, -2.0]])
+    assert project.sound_digest(changed) != base
+
+
+def test_safe_filename_replaces_unsafe_chars_with_underscores():
+    assert project.safe_filename("Ni**as in Paris x No Comma (Mashup)") == "Ni__as in Paris x No Comma (Mashup)"
+    assert project.safe_filename("911 / Mr. Lonely? x Track 10") == "911 _ Mr. Lonely_ x Track 10"

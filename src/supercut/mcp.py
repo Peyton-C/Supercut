@@ -118,7 +118,7 @@ TOOLS = [
           "Returns the folder and the report, with loudness.",
           {"name": {"type": "string", "description": "v1, v2 for full renders; a1, a2 for auditions"},
            "start": {"type": "number"}, "end": {"type": "number"},
-           "master": {"type": "boolean", "description": "Master an audition too"}},
+           "master": {"type": "boolean", "description": "Master an audition, or false to skip mastering a full render"}},
           ("project", "name")),
     _tool("review_packet",
           "Make a reviewer's packet: a prompt.md and the clips it lists. Hand the prompt's path to a "
@@ -177,7 +177,13 @@ def _make_mashup(args: dict) -> str:
     try:
         setup = review_.setup(project_.load(path))
     except (project_.ProjectError, OSError):
-        setup = int(args.get("setup") or 2)
+        raw_setup = args.get("setup", 2)
+        try:
+            setup = int(raw_setup)
+        except (TypeError, ValueError):
+            raise ValueError(f"setup must be one of {', '.join(map(str, project_.SETUPS))}") from None
+        if setup not in project_.SETUPS:
+            raise ValueError(f"setup must be one of {', '.join(map(str, project_.SETUPS))}")
     reviews = review_.SETUPS.get(setup, ())
     steps = [STEPS["plan"]]
     if setup in review_.PLAN_FIRST:
@@ -242,9 +248,12 @@ class Server:
 
     def _handle(self, message: dict) -> None:
         method, id_ = message.get("method"), message.get("id")
-        params = message.get("params") or {}
+        raw_params = message.get("params")
         if id_ is None or method is None:
             return
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return self._error(id_, -32602, "params must be an object")
+        params = raw_params or {}
         if method == "initialize":
             asked = params.get("protocolVersion")
             result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
@@ -261,12 +270,19 @@ class Server:
                                                  for n, d, r in p["arguments"]]} for p in PROMPTS]}
         elif method == "prompts/get":
             prompt = next((p for p in PROMPTS if p["name"] == params.get("name")), None)
-            given = {k: v for k, v in (params.get("arguments") or {}).items() if v}
+            raw_args = params.get("arguments")
+            if raw_args is not None and not isinstance(raw_args, dict):
+                return self._error(id_, -32602, "prompt arguments must be an object")
+            given = {k: v for k, v in (raw_args or {}).items() if v is not None and v != ""}
             missing = next((n for n, _, r in prompt["arguments"] if r and n not in given), None) if prompt else None
             if prompt is None or missing:
                 return self._error(id_, -32602, f"{prompt['name']} needs {missing}" if prompt else "unknown prompt")
+            try:
+                text = prompt["text"](given)
+            except ValueError as e:
+                return self._error(id_, -32602, str(e))
             result = {"description": prompt["description"],
-                      "messages": [{"role": "user", "content": {"type": "text", "text": prompt["text"](given)}}]}
+                      "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
         elif method == "tools/call":
             # On its own thread, so a ping is answered during a render
             call = threading.Thread(target=self._call, args=(id_, params))
@@ -283,7 +299,9 @@ class Server:
         schema = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
         if tool is None or schema is None:
             return self._error(id_, -32602, f"unknown tool {name}")
-        args = params.get("arguments") or {}
+        args = params.get("arguments") if params.get("arguments") is not None else {}
+        if not isinstance(args, dict):
+            return self._error(id_, -32602, f"{name} arguments must be an object")
         try:
             # Refused rather than ignored: an argument the tool does not take is a misunderstanding
             unknown = sorted(set(args) - set(schema["properties"]))
@@ -300,7 +318,7 @@ class Server:
         except render_.Blocked as e:
             text, failed = json.dumps({"blocked": [f.to_dict() for f in e.findings]}, ensure_ascii=False), True
         except (render_.Unreviewed, review_.ReviewError, export_.ExportError, ValueError, KeyError, OSError) as e:
-            text, failed = (f"{name} needs {e.args[0]}" if isinstance(e, KeyError) else str(e)), True
+            text, failed = (str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)), True
         except Exception as e:  # a bug in a render should reach the maker, not hang the call
             text, failed = f"{type(e).__name__}: {e}", True
         # A reply stays in the maker's context, so what a session costs is what the tools sent back
@@ -328,38 +346,50 @@ class Server:
         if not isinstance(songs, dict) or not songs:
             raise ValueError("songs maps each song's id to its title and artist")
         songs = {k: v if isinstance(v, dict) else {"title": str(v)} for k, v in songs.items()}
+        if isinstance(args["bpm"], bool) or not isinstance(args["bpm"], (int, float)):
+            raise ValueError("bpm must be a number")
         doc = project_.new(args["title"], songs, {"bpm": float(args["bpm"]), "beat_zero": 0.0},
-                           tone=args.get("tone", "serious"))
-        if "setup" in args:
+                           tone=args.get("tone") if args.get("tone") is not None else "serious")
+        if args.get("setup") is not None:
             doc["setup"] = args["setup"]
+        # Validate before writing so bad tone, setup or bpm never leaves an unloadable file on disk
+        project_.parse(doc, path)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         project_.save(path, doc)
         return {"project": os.path.abspath(path), "setup": doc.get("setup", 2)}
 
     @staticmethod
-    def _stems(p: project_.Project, name: str):
+    def _stems(p: project_.Project, name: str, *, include_mix: bool = False):
         """A source with all its stems loaded, for a tool that measures them."""
         source = p.sources.get(name)
         if source is None:
             raise ValueError(f"no source {name}; the project has {', '.join(p.sources)}")
         files = render_._Files(p)
-        names = set(files.stem_file(p.resolve(source.file))) - {"Mix"} if source.file else set(source.stems)
+        if source.file:
+            found = set(files.stem_file(p.resolve(source.file)))
+            # Keep Mix for single-stream files (like a WAV/MP3) or when explicitly asked for
+            names = found if (include_mix or len(found) == 1) else (found - {"Mix"})
+        else:
+            names = set(source.stems)
         loaded = render_.load_source(p, source, files, names)
         return source, loaded, {n: loaded.stems[n] for n in sorted(names)}
 
     def _tool_one_shots(self, args: dict) -> dict:
         from pcmusic import sampler
         p = self._load(args)
-        source, loaded, stems = self._stems(p, args["source"])
+        source, loaded, stems = self._stems(p, args["source"], include_mix=args["stem"] == "Mix")
         if args["stem"] not in stems:
             raise ValueError(f"{source.name} has no stem {args['stem']}; it has {', '.join(stems)}")
         grid = loaded.grid
-        start, end = ((args[k] - 1) * grid.beats_per_bar if k in args else None for k in ("start", "end"))
-        others = [s for n, s in stems.items() if n != args["stem"]]
+        start = (args["start"] - 1) * grid.beats_per_bar if args.get("start") is not None else None
+        end = (args["end"] - 1) * grid.beats_per_bar if args.get("end") is not None else None
+        others = [s for n, s in stems.items() if n != args["stem"] and n != "Mix"]
+        longest_ms = args.get("longest_ms")
+        count = args.get("count")
         found = sampler.find(stems[args["stem"]], p.rate, grid, start=start, end=end,
                              others=render_._sum(others) if others else None,
-                             longest=args.get("longest_ms", 1000 * sampler.LONGEST) / 1000,
-                             count=args.get("count", 12))
+                             longest=(1000 * sampler.LONGEST if longest_ms is None else longest_ms) / 1000,
+                             count=12 if count is None else count)
         # A shifted source plays its instruments shifted, so the pitch is given as it will sound
         rows = [[f.at, round(f.length * 1000), round(grid.beat_at(f.at) / grid.beats_per_bar + 1, 2), f.level,
                  f.clear, *f.bands, None if f.pitch is None else round(f.pitch + source.semitones, 2)] for f in found]
@@ -373,7 +403,8 @@ class Server:
         source, loaded, stems = self._stems(p, args["source"])
         duration = max(len(s) for s in stems.values()) / p.rate
         table = levels.energy_map(stems, p.rate, loaded.grid, duration)
-        lo, hi = args.get("start", -1e9), args.get("end", 1e9)
+        lo = -1e9 if args.get("start") is None else args["start"]
+        hi = 1e9 if args.get("end") is None else args["end"]
         rows = [[bar, start, *(table["levels"][n][i] for n in stems)]
                 for i, (bar, start) in enumerate(zip(table["bars"], table["start"])) if lo <= bar < hi]
         return {"source": source.name, "song": p.songs[source.song].title if source.song in p.songs else source.song,
@@ -391,7 +422,7 @@ class Server:
     def _tool_render(self, args: dict) -> dict:
         master = args.get("master")
         result = render_.render(self._load(args), args["name"], start=args.get("start"), end=args.get("end"),
-                                do_master=True if master else None)
+                                do_master=master)
         return {"folder": result.folder, **result.report}
 
     def _tool_review_packet(self, args: dict) -> dict:
@@ -402,7 +433,7 @@ class Server:
                "ask": f"Read {info['prompt']} and do what it says."}
         if "chunks" in info:
             out["chunks"] = len(info["chunks"])
-            out["spots"] = [f"{s['time']} bar {s['bar']:g}: {s['why']}" for s in info["spots"]]
+            out["spots"] = [f"{s['time']} bar {s['bar']:g}: {s['why']}" for s in info["spots"] if s.get("bar") is not None]
         if info.get("ab"):
             out["fixes"] = len(info["ab"])
         return out
@@ -418,17 +449,26 @@ class Server:
 
     def _tool_review_status(self, args: dict) -> dict:
         p = self._load(args)
-        out = {"setup": review_.setup(p), "needs": list(review_.SETUPS[review_.setup(p)]),
+        s_num = review_.setup(p)
+        target = args.get("target")
+        out = {"setup": s_num, "needs": list(review_.kinds_for(p, target) if target else review_.SETUPS[s_num]),
                "plan_passed": review_.plan_passed(p)}
-        if args.get("target"):
+        if target:
             out["reviews"] = []
             for kind in out["needs"]:
-                s = review_.status(p, args["target"], kind)
+                s = review_.status(p, target, kind)
                 entry = s.to_dict()
                 if s.recorded:
                     entry["flags"] = [{k: f[k] for k in ("id", "time", "issue", "answer")}
-                                      for f in review_.load(p, args["target"], kind)["flags"]]
+                                      for f in review_.load(p, target, kind)["flags"]]
                 out["reviews"].append(entry)
+        elif s_num in review_.PLAN_FIRST:
+            plan_s = review_.status(p, review_.PLAN, "structure")
+            if plan_s.recorded and not plan_s.passed:
+                entry = plan_s.to_dict()
+                entry["flags"] = [{k: f[k] for k in ("id", "time", "issue", "answer")}
+                                  for f in review_.load(p, review_.PLAN, "structure")["flags"]]
+                out["plan_review"] = entry
         return out
 
     def _tool_approve(self, args: dict) -> dict:

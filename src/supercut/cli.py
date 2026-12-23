@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from . import export as export_
@@ -48,6 +49,10 @@ def cmd_render(args) -> int:
     except render_.Unreviewed as e:
         print(json.dumps({"blocked": str(e)}, indent=2, ensure_ascii=False))
         return 1
+    except (ValueError, KeyError, OSError) as e:
+        msg = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)
+        print(json.dumps({"error": msg}, indent=2, ensure_ascii=False))
+        return 1
     print(json.dumps({"folder": result.folder, **result.report}, indent=2, ensure_ascii=False))
     return 0
 
@@ -56,7 +61,7 @@ def cmd_export(args) -> int:
     project = _load(args.project)
     try:
         report = export_.export(project, args.render, music=args.music, replace=args.replace)
-    except export_.ExportError as e:
+    except (export_.ExportError, OSError) as e:
         print(json.dumps({"not_exported": str(e)}, indent=2, ensure_ascii=False))
         return 1
     print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -76,13 +81,19 @@ def _review(run):
 
 
 def _packet(project, args):
-    bars = [float(b) for b in args.spot]
-    return review_.packet(project, args.target, args.kind, against=args.against, spot_bars=bars,
+    return review_.packet(project, args.target, args.kind, against=args.against, spot_bars=args.spot,
                           instrumental=args.instrumental, fixes_only=args.fixes_only)
 
 
 def _record(project, args):
-    reply = sys.stdin.read() if args.reply == "-" else open(args.reply, encoding="utf-8").read()
+    if args.reply == "-":
+        reply = sys.stdin.read()
+    else:
+        try:
+            with open(args.reply, encoding="utf-8") as f:
+                reply = f.read()
+        except OSError as e:
+            raise review_.ReviewError(str(e)) from None
     review = review_.record(project, args.target, args.kind, reply, args.reviewer)
     return {k: v for k, v in review.items() if k != "reply"}
 
@@ -92,16 +103,22 @@ def _answer(project, args):
 
 
 def _status(project, args):
-    kinds = review_.SETUPS[review_.setup(project)]
-    out = {"setup": review_.setup(project), "plan_passed": review_.plan_passed(project)}
+    s_num = review_.setup(project)
+    out = {"setup": s_num, "plan_passed": review_.plan_passed(project)}
     if args.target:
         out["reviews"] = []
-        for kind in kinds:
+        for kind in review_.kinds_for(project, args.target):
             s = review_.status(project, args.target, kind)
             entry = s.to_dict()
             if s.recorded:
                 entry["flags"] = review_.load(project, args.target, kind)["flags"]
             out["reviews"].append(entry)
+    elif s_num in review_.PLAN_FIRST:
+        plan_s = review_.status(project, review_.PLAN, "structure")
+        if plan_s.recorded and not plan_s.passed:
+            entry = plan_s.to_dict()
+            entry["flags"] = review_.load(project, review_.PLAN, "structure")["flags"]
+            out["plan_review"] = entry
     return out
 
 
@@ -115,13 +132,25 @@ def cmd_mcp(args) -> int:
 
 
 def cmd_new(args) -> int:
+    path = os.path.expanduser(args.project)
+    if os.path.exists(path):
+        print(json.dumps({"error": f"{path} is there already; edit it"}, indent=2, ensure_ascii=False))
+        return 1
     songs = {}
     for spec in args.song:
         sid, _, title = spec.partition("=")
         songs[sid] = {"title": title or sid}
     doc = project_.new(args.title, songs, {"bpm": args.bpm, "beat_zero": 0.0}, tone=args.tone)
-    project_.save(args.project, doc)
-    print(args.project)
+    if args.setup is not None:
+        doc["setup"] = args.setup
+    try:
+        project_.parse(doc, path)
+    except project_.ProjectError as e:
+        print(json.dumps({"problems": e.problems}, indent=2, ensure_ascii=False))
+        return 2
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    project_.save(path, doc)
+    print(path)
     return 0
 
 
@@ -135,6 +164,7 @@ def main(argv=None) -> int:
     p.add_argument("--song", action="append", required=True, help="id=Title, once per song")
     p.add_argument("--bpm", type=float, required=True, help="the mashup's tempo")
     p.add_argument("--tone", choices=project_.TONES, default="serious")
+    p.add_argument("--setup", type=int, choices=project_.SETUPS)
     p.set_defaults(run=cmd_new)
 
     p = sub.add_parser("check", help="validate and lint a project")
@@ -169,7 +199,7 @@ def main(argv=None) -> int:
     q.add_argument("target", help="a render's name, or plan for a structure review before any audio")
     q.add_argument("kind", choices=review_.KINDS)
     q.add_argument("--against", help="an earlier render whose accepted flags get A/B clips")
-    q.add_argument("--spot", action="append", default=[], help="a bar to clip, with the source stems under it")
+    q.add_argument("--spot", action="append", type=float, default=[], help="a bar to clip, with the source stems under it")
     q.add_argument("--instrumental", action="store_true", help="add chunks of the instrumental alone")
     q.add_argument("--fixes-only", action="store_true", help="only the fixes and spots, not the whole master")
     q.set_defaults(run=_review(_packet))

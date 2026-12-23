@@ -159,3 +159,100 @@ def test_a_spot_on_a_pattern_carries_its_one_shot(rendered, tmp_path):
     # The source stems say nothing new about a send
     assert not any("sample" in r for r in review.references(p, 7.5, str(tmp_path)))
     assert "Sampled column" in review._what(p) and "Sampled column" not in review._what(project.parse({**doc, "patterns": []}))
+
+
+def test_parse_clock_handles_ranges_and_global_flags(doc, tmp_path):
+    p = save(tmp_path / "project.json", doc)
+    assert review.parse_clock("1:04.0-1:08.5") == 64.0
+    assert review.parse_clock("0:10–0:14") == 10.0
+    assert review.parse_clock("overall") is None
+    assert review.parse_clock(None) is None
+    review.packet(p, review.PLAN, "structure")
+    reply = '```json\n{"verdict": "needs work", "flags": [{"time": "0:10–0:14", "issue": "range"}, {"time": "overall", "issue": "global"}]}\n```'
+    rec = review.record(p, review.PLAN, "structure", reply, "opus")
+    assert rec["flags"][0]["bar"] == 6.0 and rec["flags"][1]["bar"] is None
+
+
+def test_spots_handles_silent_weak_join(doc):
+    p = project.parse(doc)
+    found = review.spots(p, {"weak_joins": [{"bar": 9, "difference": None, "weak": True}],
+                             "grid_lock": {"jumps": []}, "empty_beds": [], "dead_air": []})
+    assert found[0]["bar"] == 9 and "silent" in found[0]["why"]
+
+
+def test_joins_expands_repeats_and_skips_throws(doc):
+    doc["placements"] = [
+        {"bus": "Drums", "source": "a", "stem": "Drums", "at": 1, "from": 1, "bars": 4, "repeat": 3},
+        {"bus": "Drum Throws", "source": "a", "stem": "Drums", "at": 14, "from": 1, "bars": 1},
+    ]
+    found = set(review.joins(project.parse(doc)))
+    assert {5, 9} <= found and 14 not in found
+
+
+@needs_ffmpeg
+def test_references_wrap_repeats_and_sanitize_slash_titles(rendered, tmp_path):
+    path, doc = rendered
+    loop_doc = {**doc, "songs": {"a": {"title": "911 / Lonely", "artist": "A"}, "b": {"title": "Beta", "artist": "B"}},
+                "placements": [{"bus": "Drums", "source": "a", "stem": "Drums", "at": 1, "from": 2, "bars": 2, "repeat": 4}]}
+    p_path = path.parent / "loop_ref.json"
+    project.save(str(p_path), loop_doc)
+    p = project.load(str(p_path))
+    refs = [os.path.basename(r) for r in review.references(p, 6, str(tmp_path))]
+    # At mashup bar 6 (spot 5..7), repeat #2 plays source bars 2..4 (not 6..8)
+    assert any("911 _ Lonely Drums from its bar 2 to 4.m4a" in r for r in refs), refs
+    # A 1-bar loop spotted at bar 2.5 produces distinct files for full-bar and half-bar repeats
+    loop1 = {**doc, "placements": [{"bus": "Drums", "source": "a", "stem": "Drums", "at": 1, "from": 1, "bars": 1, "repeat": 4}]}
+    p1_path = path.parent / "loop1_ref.json"
+    project.save(str(p1_path), loop1)
+    refs1 = [os.path.basename(r) for r in review.references(project.load(str(p1_path)), 2.5, str(tmp_path / "loop1"))]
+    assert any("from its bar 1 to 2.m4a" in r for r in refs1) and any("from its bar 1 to 1.5.m4a" in r for r in refs1)
+
+
+@needs_ffmpeg
+def test_overwriting_render_invalidates_review_and_needs_work_without_flags_fails(rendered):
+    path, doc = rendered
+    p = save(path, doc)
+    render.render(p, "v_stale")
+    # Needs work with 0 flags cannot pass approval
+    review.packet(p, "v_stale", "listen", fixes_only=True)
+    review.record(p, "v_stale", "listen", '{"verdict": "needs work", "flags": []}', "carbon")
+    with pytest.raises(review.ReviewError, match="needs work"):
+        review.approve(p, "v_stale")
+    # Passing review succeeds
+    review.record(p, "v_stale", "listen", '{"verdict": "ready", "flags": []}', "carbon")
+    assert review.approve(p, "v_stale")["approved"] == "v_stale"
+    # Legacy review missing project_sha256 is treated as stale, not passed
+    rev_path = os.path.join(p.folder, "reviews", "v_stale", "listen", "review.json")
+    raw_rev = json.load(open(rev_path, encoding="utf-8"))
+    del raw_rev["project_sha256"]
+    open(rev_path, "w", encoding="utf-8").write(json.dumps(raw_rev))
+    assert not review.status(p, "v_stale", "listen").passed
+    # Restore valid review, then introduce a blocking lint error (empty sections with explicit bars)
+    review.record(p, "v_stale", "listen", '{"verdict": "ready", "flags": []}', "carbon")
+    broken = save(path, {**doc, "sections": [], "bars": 8})
+    with pytest.raises(review.ReviewError, match="lint has errors"):
+        review.verify(broken, "v_stale")
+    # Re-rendering v_stale after an audio edit makes the review stale
+    edited = save(path, {**doc, "curve": [[1, -1.0]]})
+    render.render(edited, "v_stale")
+    with pytest.raises(review.ReviewError, match="older render"):
+        review.approve(edited, "v_stale")
+    # Missing/unmastered render reports passed=False even if a review file exists
+    assert not review.status(edited, "missing_render", "listen").passed
+    render.render(edited, "v_unm2", do_master=False)
+    with pytest.raises(review.ReviewError, match="not mastered"):
+        review.verify(edited, "v_unm2")
+
+
+@needs_ffmpeg
+def test_against_with_global_flag_includes_chunks(rendered):
+    path, doc = rendered
+    p = save(path, doc)
+    review.packet(p, "v1", "listen", fixes_only=True)
+    review.record(p, "v1", "listen", '{"verdict": "needs work", "flags": [{"issue": "overall too bright"}]}', "carbon")
+    review.answer(p, "v1", "listen", "F1", "accept", "will tame highs")
+    render.render(p, "v2")
+    info = review.packet(p, "v2", "listen", against="v1", fixes_only=True)
+    assert info["ab"] == [{"flag": "F1", "issue": "overall too bright", "a": None, "b": None}]
+    assert info["chunks"]
+    assert "whole mashup" in open(info["prompt"], encoding="utf-8").read()

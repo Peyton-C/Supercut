@@ -171,3 +171,37 @@ def test_a_silent_one_shot_is_refused(doc, tmp_path):
     p.instruments["click"].at_s = 2.5
     with pytest.raises(ValueError, match="instruments.click"):
         render.arrangement(p)
+
+
+@needs_ffmpeg
+def test_audition_keeps_preroll_reverb_and_handles_empty_range(doc, on_disk):
+    # A drum throw right before bar 9 should ring into an audition starting at bar 9
+    doc["placements"] = [
+        {"bus": "Drums", "source": "a", "stem": "Drums", "at": 8, "from": 8, "bars": 1,
+         "throw": {"gain_db": 0}},
+    ]
+    project.save(str(on_disk), doc)
+    aud = render.render(project.load(str(on_disk)), "pre", start=9, end=11, do_master=False)
+    assert len(aud.premaster) == 4 * RATE
+    assert np.abs(aud.stems["Drums"][:RATE]).max() > 1e-4
+    # A bar range with no placements at all renders silence instead of crashing
+    silent = render.render(project.load(str(on_disk)), "empty", start=30, end=32, do_master=False)
+    assert len(silent.premaster) == 4 * RATE and not silent.premaster.any()
+    # Invalid render names or inverted bar ranges are refused
+    with pytest.raises(ValueError):
+        render.render(project.load(str(on_disk)), "../escape", start=1, end=2)
+    with pytest.raises(ValueError):
+        render.render(project.load(str(on_disk)), "bad", start=10, end=9)
+
+
+@needs_ffmpeg
+def test_unmastered_render_over_same_name_removes_stale_master(rendered):
+    path, doc = rendered
+    p = project.load(str(path))
+    folder = os.path.join(p.folder, "renders", "v_unm")
+    render.render(p, "v_unm", do_master=True)
+    assert os.path.exists(os.path.join(folder, "master.wav"))
+    render.render(p, "v_unm", do_master=False)
+    assert not os.path.exists(os.path.join(folder, "master.wav"))
+    report = json.load(open(os.path.join(folder, "render.json")))
+    assert report["mastered"] is False

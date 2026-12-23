@@ -14,13 +14,13 @@ A pattern is a part like a placement, with the song and role its instrument was 
 | `hook-clash` | Error | Two songs' hooks at once |
 | `layer` | Warning | A groove, hook or pad from the song that does not own the section's instrumental, unless high-passed to 250 Hz and 4 dB under the owner |
 | `owner` | Warning | A vocal or low end from a song other than the section's owner |
-| `unplanned` | Warning | A placement or pattern that starts outside every section |
+| `unplanned` | Warning | A placement or pattern with more than half a bar outside every section |
 | `short-block` | Warning | A song holds the vocal or the instrumental for under 16 bars, away from the first and last sections |
 | `fakeout` | Warning | One song plays alone for over 16 bars before the mashup starts |
-| `third-song` | Warning | More than two songs not marked as cameos |
+| `third-song` | Warning | More than two songs not marked as cameos. Answer it with `lint.third_song_why` |
 | `cameo` | Warning | A cameo over 3 s, or under `deadpan` any cameo outside the first and last 8 bars |
-| `runtime` | Warning | Outside 2:30 to 3:30. Answer it with `lint.runtime_why` |
-| `busy` | Warning | More than 6 cuts under a bar long in an 8-bar stretch, a hit cut from several stems at once counting as one |
+| `runtime` | Warning | Outside the allowed runtime window, scaled from the core sources' lengths (from their analysis JSON or audio files, or 2:30 to 3:30 when none are on disk). Answer it with `lint.runtime_why` |
+| `busy` | Warning | More than 6 cuts under a bar long in an 8-bar stretch, repeats expanded, a hit cut from several stems at once counting as one |
 
 ## Tone
 `serious` and `deadpan` hold the clashes as errors. `collision` is for mashups where the clash is the joke: clashes become warnings, each answered by its own `why`, and the listener is asked whether it lands.

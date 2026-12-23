@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
-from pcmusic import sampler
+from pcmusic import key as keys
+from pcmusic import master, mixchain, sampler
+from pcmusic.grid import Grid
 
 SCHEMA = "supercut.project"
 VERSION = 1
@@ -45,6 +48,23 @@ FX = {
 }
 FX_OPTIONAL = {"highpass": {"order"}, "lowpass": {"order"}, "bandpass": {"order"}, "bell": {"q"},
                "shelf": {"high", "slope"}, "sweep": {"order"}}
+
+# Characters disallowed on FAT32/exFAT/NTFS (DJ USB drives and Windows)
+UNSAFE_FILENAME = set('/\\:*?"<>|')
+
+LINT_NUMERIC = ("overlap_bars", "block_bars", "layer_highpass_hz", "layer_under_db",
+                "cameo_seconds", "fakeout_bars", "busy_per_8", "bookend_bars")
+LINT_KEYS = set(LINT_NUMERIC) | {"runtime", "runtime_why", "third_song_why"}
+EXPORT_KEYS = {"key", "artist", "album", "year", "genre", "filename"}
+
+
+def safe_filename(text: str) -> str:
+    """Turn a display title or stem name into a portable filename by replacing unsafe chars with `_`."""
+    cleaned = "".join("_" if (ch in UNSAFE_FILENAME or ord(ch) < 32) else ch for ch in text)
+    cleaned = cleaned.strip().rstrip(". ")
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError(f"{text!r} leaves no usable file name")
+    return cleaned
 
 
 class ProjectError(ValueError):
@@ -276,10 +296,13 @@ class _Reader:
         kinds = kinds if isinstance(kinds, tuple) else (kinds,)
         # JSON has no int/float split worth enforcing, but a bool is not a number
         if float in kinds and isinstance(value, int) and not isinstance(value, bool):
-            return float(value)
+            value = float(value)
         if not isinstance(value, kinds) or (isinstance(value, bool) and bool not in kinds):
             names = " or ".join("number" if k is float else k.__name__ for k in kinds)
             self.fail(f"{path}.{key}" if path else key, f"must be {names}")
+            return default
+        if isinstance(value, float) and not math.isfinite(value):
+            self.fail(f"{path}.{key}" if path else key, "must be a finite number")
             return default
         return value
 
@@ -298,19 +321,76 @@ def _keyframes(r: _Reader, value, path: str) -> list[tuple[float, float]]:
         return out
     for i, pair in enumerate(value):
         if (not isinstance(pair, list) or len(pair) != 2
-                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in pair)):
+                or not all(_number(v) for v in pair)):
             r.fail(f"{path}[{i}]", "must be [bar, dB]")
         else:
             out.append((float(pair[0]), float(pair[1])))
     return out
 
 
-def _fx(r: _Reader, value, path: str) -> list[dict]:
+def _grid(r: _Reader, value: dict | None, path: str) -> None:
+    if value is None:
+        return
+    if "bpm" not in value or "beat_zero" not in value:
+        r.fail(path, "needs bpm and beat_zero, as pcmusic's grid does")
+        return
+    try:
+        Grid.from_dict(value)
+    except (ValueError, KeyError, TypeError) as e:
+        r.fail(path, str(e))
+
+
+def _check_tuple(r: _Reader, value, path: str, length: int) -> bool:
+    if not isinstance(value, list) or len(value) != length or not all(_number(v) for v in value):
+        r.fail(path, f"must be a list of {length} numbers")
+        return False
+    return True
+
+
+def _validate_mix(r: _Reader, cfg: dict) -> None:
+    known = {f.name for f in fields(mixchain.Settings)}
+    r.unknown(cfg, known, "mix")
+    tuples = {"presence": 3, "harshness": 3, "de_ess": 2, "pocket": 2, "backing_width": 2}
+    for key, val in cfg.items():
+        if key not in known:
+            continue
+        p = f"mix.{key}"
+        if key in tuples:
+            _check_tuple(r, val, p, tuples[key])
+        elif key == "vocal_detection":
+            if val not in ("rms", "peak"):
+                r.fail(p, "must be 'rms' or 'peak'")
+        elif key == "seed":
+            r.get(cfg, key, "mix", int, required=True)
+        elif key == "extra":
+            r.get(cfg, key, "mix", dict, required=True)
+        else:
+            r.get(cfg, key, "mix", float, required=True)
+
+
+def _validate_master(r: _Reader, cfg: dict) -> None:
+    known = {f.name for f in fields(master.Settings)} | {"target", "ceiling"}
+    r.unknown(cfg, known, "master")
+    for key, val in cfg.items():
+        if key not in known:
+            continue
+        if key == "target" and val is None:
+            continue
+        if key == "oversample":
+            ov = r.get(cfg, key, "master", int, required=True)
+            if ov is not None and ov <= 0:
+                r.fail("master.oversample", "must be more than 0")
+        else:
+            r.get(cfg, key, "master", float, required=True)
+
+
+def _fx(r: _Reader, value, path: str, rate: int = 44_100) -> list[dict]:
     if value is None:
         return []
     if not isinstance(value, list):
         r.fail(path, "must be a list of effects")
         return []
+    nyquist = rate / 2 if rate > 0 else 22_050.0
     out = []
     for i, fx in enumerate(value):
         p = f"{path}[{i}]"
@@ -324,7 +404,43 @@ def _fx(r: _Reader, value, path: str) -> list[dict]:
             r.fail(p, f"{kind} needs {', '.join(sorted(missing))}")
         if extra:
             r.fail(p, f"{kind} takes no {', '.join(sorted(extra))}")
-        out.append(fx)
+        if missing or extra:
+            continue
+        clean = {"type": kind}
+        bad = False
+        for key in sorted(FX[kind] | (FX_OPTIONAL.get(kind, set()) & set(fx))):
+            if kind == "shelf" and key == "high":
+                val = r.get(fx, key, p, bool, required=True)
+                if val is None:
+                    bad = True
+                else:
+                    clean[key] = val
+            elif key == "order":
+                val = r.get(fx, key, p, int, required=True)
+                if val is None or val < 1:
+                    if val is not None:
+                        r.fail(f"{p}.order", "must be 1 or more")
+                    bad = True
+                else:
+                    clean[key] = val
+            else:
+                val = r.get(fx, key, p, float, required=True)
+                if val is None:
+                    bad = True
+                    continue
+                if key in ("hz", "low", "high", "start_hz", "end_hz") and not 0 < val < nyquist:
+                    r.fail(f"{p}.{key}", f"must be between 0 and {nyquist:g} Hz")
+                    bad = True
+                elif key in ("q", "slope") and val <= 0:
+                    r.fail(f"{p}.{key}", "must be more than 0")
+                    bad = True
+                else:
+                    clean[key] = val
+        if not bad and kind == "bandpass" and clean["low"] >= clean["high"]:
+            r.fail(p, "bandpass low must be under high")
+            bad = True
+        if not bad:
+            out.append(clean)
     return out
 
 
@@ -343,6 +459,8 @@ def _gain_curve(r: _Reader, value, path: str) -> dict | None:
     if not pairs:
         r.fail(f"{path}.{kind}", "needs at least one [bar, dB]")
     smooth = r.get(value, "smooth_ms", path, float, default=0.0)
+    if smooth < 0:
+        r.fail(f"{path}.smooth_ms", "must be 0 or more")
     if kind == "points" and smooth:
         r.fail(f"{path}.smooth_ms", "only smooths steps")
     return {kind: sorted(pairs), "smooth_ms": smooth}
@@ -362,7 +480,7 @@ def _stem(r: _Reader, sources: dict[str, Source], name: str, stem: str, path: st
         r.fail(f"sources.{name}.roles.{stem}", f"is needed, one of {', '.join(ROLES)}")
 
 
-def _instruments(r: _Reader, value: dict, sources: dict[str, Source]) -> dict[str, Instrument]:
+def _instruments(r: _Reader, value: dict, sources: dict[str, Source], rate: int = 44_100) -> dict[str, Instrument]:
     out = {}
     for name, s in value.items():
         p = f"instruments.{name}"
@@ -380,12 +498,16 @@ def _instruments(r: _Reader, value: dict, sources: dict[str, Source]) -> dict[st
             shift=r.get(s, "shift", p, str, default="resample"),
             fade_in_ms=r.get(s, "fade_in_ms", p, float, default=sampler.FADE_IN_MS),
             fade_out_ms=r.get(s, "fade_out_ms", p, float, default=sampler.FADE_OUT_MS),
-            choke=r.get(s, "choke", p, bool, default=True), fx=_fx(r, s.get("fx"), f"{p}.fx"))
+            choke=r.get(s, "choke", p, bool, default=True), fx=_fx(r, s.get("fx"), f"{p}.fx", rate))
         _stem(r, sources, inst.source, inst.stem, p)
         if inst.at_s < 0:
             r.fail(f"{p}.at_s", "must be 0 or more")
         if inst.length_ms <= 0:
             r.fail(f"{p}.length_ms", "must be more than 0")
+        if inst.fade_in_ms < 0:
+            r.fail(f"{p}.fade_in_ms", "must be 0 or more")
+        if inst.fade_out_ms < 0:
+            r.fail(f"{p}.fade_out_ms", "must be 0 or more")
         if inst.shift not in SHIFTS:
             r.fail(f"{p}.shift", f"must be one of {', '.join(SHIFTS)}")
         # The shot is filtered with some of the stem either side, which a glide would cross too
@@ -396,7 +518,7 @@ def _instruments(r: _Reader, value: dict, sources: dict[str, Source]) -> dict[st
 
 
 def _number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _events(r: _Reader, s: dict, path: str) -> list[Event]:
@@ -501,9 +623,14 @@ def parse(doc: dict, path: str | None = None) -> Project:
     setup = doc.get("setup", 2)
     if isinstance(setup, bool) or setup not in SETUPS:
         r.fail("setup", f"must be one of {', '.join(map(str, SETUPS))}")
-    grid = r.get(doc, "grid", "", dict, required=True, default={})
-    if grid and ("bpm" not in grid or "beat_zero" not in grid):
-        r.fail("grid", "needs bpm and beat_zero, as pcmusic's grid does")
+    rate = r.get(doc, "rate", "", int, default=44_100)
+    if rate <= 0:
+        r.fail("rate", "must be more than 0")
+    bars = r.get(doc, "bars", "", float)
+    if bars is not None and bars <= 0:
+        r.fail("bars", "must be more than 0")
+    grid = r.get(doc, "grid", "", dict, required=True)
+    _grid(r, grid, "grid")
 
     songs: dict[str, Song] = {}
     for sid, s in (r.get(doc, "songs", "", dict, required=True, default={}) or {}).items():
@@ -534,18 +661,23 @@ def parse(doc: dict, path: str | None = None) -> Project:
         for stem, role in roles.items():
             if role not in ROLES:
                 r.fail(f"{p}.roles.{stem}", f"must be one of {', '.join(ROLES)}")
+        source_grid = r.get(s, "grid", p, dict)
+        _grid(r, source_grid, f"{p}.grid")
         sources[name] = Source(
             name=name, song=r.get(s, "song", p, str, default=None), file=r.get(s, "file", p, str),
-            folder=r.get(s, "folder", p, str), stems=stems, grid=r.get(s, "grid", p, dict),
+            folder=r.get(s, "folder", p, str), stems=stems, grid=source_grid,
             analysis=r.get(s, "analysis", p, str), semitones=r.get(s, "semitones", p, float, default=0.0),
             roles=dict(roles), like=r.get(s, "like", p, str))
 
     # `like` copies what the source leaves out from the one it names
+    missing_likes: set[str] = set()
     for name, source in sources.items():
         seen, base = {name}, source
         while base.like:
             if base.like not in sources:
-                r.fail(f"sources.{base.name}.like", f"no source {base.like!r}")
+                if base.name not in missing_likes:
+                    r.fail(f"sources.{base.name}.like", f"no source {base.like!r}")
+                    missing_likes.add(base.name)
                 break
             if base.like in seen:
                 r.fail(f"sources.{name}.like", "goes round in a circle")
@@ -623,7 +755,7 @@ def parse(doc: dict, path: str | None = None) -> Project:
             bars=r.get(s, "bars", p, float, required=True, default=1.0),
             gain_db=r.get(s, "gain_db", p, float, default=0.0),
             fade_in_ms=r.get(s, "fade_in_ms", p, float), fade_out_ms=r.get(s, "fade_out_ms", p, float),
-            fx=_fx(r, s.get("fx"), f"{p}.fx"), gain_curve=_gain_curve(r, s.get("gain_curve"), f"{p}.gain_curve"),
+            fx=_fx(r, s.get("fx"), f"{p}.fx", rate), gain_curve=_gain_curve(r, s.get("gain_curve"), f"{p}.gain_curve"),
             throw=r.get(s, "throw", p, dict),
             repeat=r.get(s, "repeat", p, int, default=1),
             after_windows=r.get(s, "after_windows", p, bool, default=False), why=r.get(s, "why", p, str))
@@ -634,14 +766,41 @@ def parse(doc: dict, path: str | None = None) -> Project:
             r.fail(f"{p}.bars", "must be more than 0")
         if placement.repeat < 1:
             r.fail(f"{p}.repeat", "must be 1 or more")
+        if placement.fade_in_ms is not None and placement.fade_in_ms < 0:
+            r.fail(f"{p}.fade_in_ms", "must be 0 or more")
+        if placement.fade_out_ms is not None and placement.fade_out_ms < 0:
+            r.fail(f"{p}.fade_out_ms", "must be 0 or more")
         if placement.throw is not None:
-            r.unknown(placement.throw, {"bus", "gain_db", "bars"}, f"{p}.throw")
-            tb = placement.throw.get("bus")
-            if tb is not None and tb not in all_buses:
-                r.fail(f"{p}.throw.bus", f"no bus {tb!r}")
+            tp = f"{p}.throw"
+            r.unknown(placement.throw, {"bus", "gain_db", "bars"}, tp)
+            clean_throw = {}
+            tb = r.get(placement.throw, "bus", tp, str)
+            if tb is not None:
+                if tb not in all_buses:
+                    r.fail(f"{tp}.bus", f"no bus {tb!r}")
+                elif buses.get(tb, tb) not in THROW_BUSES:
+                    r.fail(f"{tp}.bus", f"must fold into one of {', '.join(THROW_BUSES)}")
+                else:
+                    clean_throw["bus"] = tb
+            if "gain_db" in placement.throw and placement.throw["gain_db"] is not None:
+                gdb = r.get(placement.throw, "gain_db", tp, float)
+                if gdb is not None:
+                    clean_throw["gain_db"] = gdb
+            elif "gain_db" in placement.throw:
+                r.fail(f"{tp}.gain_db", "must be number")
+            if "bars" in placement.throw and placement.throw["bars"] is not None:
+                tbars = r.get(placement.throw, "bars", tp, float)
+                if tbars is not None:
+                    if tbars <= 0:
+                        r.fail(f"{tp}.bars", "must be more than 0")
+                    else:
+                        clean_throw["bars"] = tbars
+            elif "bars" in placement.throw:
+                r.fail(f"{tp}.bars", "must be number")
+            placement.throw = clean_throw
         placements.append(placement)
 
-    instruments = _instruments(r, r.get(doc, "instruments", "", dict, default={}) or {}, sources)
+    instruments = _instruments(r, r.get(doc, "instruments", "", dict, default={}) or {}, sources, rate)
     patterns = _patterns(r, r.get(doc, "patterns", "", list, default=[]) or [], instruments, all_buses,
                          (grid or {}).get("beats_per_bar", 4))
 
@@ -665,17 +824,56 @@ def parse(doc: dict, path: str | None = None) -> Project:
                         r.get(s, "gain_db", p, float, required=True, default=0.0), r.get(s, "ramp_ms", p, float))
         if window.end <= window.start:
             r.fail(p, "ends before it starts")
+        if window.ramp_ms is not None and window.ramp_ms < 0:
+            r.fail(f"{p}.ramp_ms", "must be 0 or more")
         windows.append(window)
+
+    mix_cfg = r.get(doc, "mix", "", dict, default={}) or {}
+    _validate_mix(r, mix_cfg)
+
+    master_cfg = r.get(doc, "master", "", dict, default={}) or {}
+    _validate_master(r, master_cfg)
+
+    lint_cfg = r.get(doc, "lint", "", dict, default={}) or {}
+    r.unknown(lint_cfg, LINT_KEYS, "lint")
+    for key in LINT_NUMERIC:
+        if key in lint_cfg:
+            val = r.get(lint_cfg, key, "lint", float, required=True)
+            if val is not None and val < 0:
+                r.fail(f"lint.{key}", "must be 0 or more")
+    if "runtime" in lint_cfg and lint_cfg["runtime"] is not None:
+        rt = lint_cfg["runtime"]
+        if not isinstance(rt, list) or len(rt) != 2 or not all(_number(v) for v in rt):
+            r.fail("lint.runtime", "must be [low, high] seconds")
+        elif rt[0] <= 0 or rt[1] < rt[0]:
+            r.fail("lint.runtime", "must be [low, high] with 0 < low <= high")
+    for key in ("runtime_why", "third_song_why"):
+        if key in lint_cfg and lint_cfg[key] is not None:
+            r.get(lint_cfg, key, "lint", str)
+
+    export_cfg = r.get(doc, "export", "", dict, default={}) or {}
+    r.unknown(export_cfg, EXPORT_KEYS, "export")
+    if "key" in export_cfg and export_cfg["key"] is not None:
+        k = r.get(export_cfg, "key", "export", str)
+        if k is not None:
+            try:
+                keys.parse_key(k)
+            except (ValueError, TypeError) as e:
+                r.fail("export.key", str(e))
+    for key in ("artist", "album", "genre", "filename"):
+        if key in export_cfg and export_cfg[key] is not None:
+            r.get(export_cfg, key, "export", str)
+    if "year" in export_cfg and export_cfg["year"] is not None:
+        r.get(export_cfg, "year", "export", (str, int))
 
     project = Project(
         path=path, title=title, grid=grid or {}, songs=songs, sources=sources, sections=sections,
         placements=placements, windows=windows, instruments=instruments, patterns=patterns,
         artist=r.get(doc, "artist", "", str), tone=tone,
-        rate=r.get(doc, "rate", "", int, default=44_100), bars=r.get(doc, "bars", "", float), buses=buses,
+        rate=rate, bars=bars, buses=buses,
         curve=_keyframes(r, doc.get("curve"), "curve"), vocal_curve=_keyframes(r, doc.get("vocal_curve"), "vocal_curve"),
-        mix=r.get(doc, "mix", "", dict, default={}) or {}, master=r.get(doc, "master", "", dict, default={}) or {},
-        lint=r.get(doc, "lint", "", dict, default={}) or {},
-        export=r.get(doc, "export", "", dict, default={}) or {}, approved=r.get(doc, "approved", "", str), raw=doc)
+        mix=mix_cfg, master=master_cfg, lint=lint_cfg, export=export_cfg,
+        approved=r.get(doc, "approved", "", str), raw=doc)
     if r.problems:
         raise ProjectError(r.problems)
     return project
@@ -693,13 +891,27 @@ def load(path: str) -> Project:
     return parse(doc, path)
 
 
-# Fields that change no audio: approving a render or retagging it leaves the render current
-NOT_SOUND = ("approved", "export", "setup", "_sha256")
+# Fields that change no audio: approving, retagging, titling or adding why notes leaves a render current
+NOT_SOUND = ("approved", "export", "setup", "_sha256", "title", "artist", "tone", "lint", "songs", "sections")
 
 
 def sound_digest(doc: dict) -> str:
     """The SHA-256 of what the project renders, ignoring layout and the fields that change no audio."""
-    kept = {k: v for k, v in doc.items() if k not in NOT_SOUND}
+    kept: dict = {}
+    for k, v in doc.items():
+        if k in NOT_SOUND:
+            continue
+        if k in ("placements", "patterns") and isinstance(v, list):
+            kept[k] = [{pk: pv for pk, pv in item.items() if pk != "why"} if isinstance(item, dict) else item
+                       for item in v]
+        else:
+            kept[k] = v
+    # When bars is unset, the last section's end can set the render's length
+    if doc.get("bars") is None and isinstance(doc.get("sections"), list):
+        ends = [s["start"] + s["bars"] for s in doc["sections"]
+                if isinstance(s, dict) and _number(s.get("start")) and _number(s.get("bars"))]
+        if ends:
+            kept["_sections_end"] = max(ends)
     return hashlib.sha256(json.dumps(kept, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

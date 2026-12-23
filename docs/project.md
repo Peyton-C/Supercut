@@ -8,6 +8,7 @@ Supercut writes the file with one placement or section a line, so a diff shows w
 | --- | --- |
 | `schema`, `version` | `supercut.project`, 1. Supercut refuses a version it does not know |
 | `title` | `<A> x <B>` |
+| `artist` | Optional mashup artist for export tags, before falling back to the core songs' artists |
 | `tone` | `serious`, `deadpan` or `collision`, which sets how strict lint is |
 | `setup` | 1 to 5, who makes and who reviews, 2 by default. See [review.md](review.md) |
 | `grid` | The mashup's own grid, as pcmusic writes one: `bpm`, `beat_zero`, and optionally `tempo_changes` and `markers` |
@@ -78,7 +79,7 @@ Write every section before placing anything. Lint blocks a render without them.
 | `from`, `bars` | The source bar it is cut from, and how many bars |
 | `gain_db` | 0 by default |
 | `fade_in_ms`, `fade_out_ms` | Raised-cosine fades, 10 and 15 ms by default |
-| `fx` | Effects in order, each with a `type`: `highpass` and `lowpass` (`hz`), `bandpass` (`low`, `high`), `bell` and `shelf` (`hz`, `gain_db`), `sweep` (`start_hz`, `end_hz`), `saturate` (`drive_db`), `width` (`mid`, `side`) |
+| `fx` | Effects in order, each with a `type`: `highpass` and `lowpass` (`hz`, optional `order`), `bandpass` (`low`, `high`, optional `order`), `bell` (`hz`, `gain_db`, optional `q`), `shelf` (`hz`, `gain_db`, optional `high` and `slope`), `sweep` (`start_hz`, `end_hz`, optional `order`), `saturate` (`drive_db`), `width` (`mid`, `side`) |
 | `gain_curve` | Automation in mashup bars: `{"steps": [[5, 3.2], [13, 1.8]], "smooth_ms": 120}` holds each level from its bar to the next, as section levels are set, and `{"points": [[69, -60], [70, 0]]}` joins dB in straight lines, for a ramp |
 | `throw` | A copy to a hall: `{"gain_db": -2, "bars": 0.5}` sends the last half bar. The bus is Vocal Throws for a vocal, Drum Throws for a groove or low end, and Other Throws otherwise, or name one |
 | `repeat` | Place the same bars this many times back to back |

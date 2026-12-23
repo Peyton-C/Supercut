@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,8 +29,8 @@ from pcmusic.grid import Grid
 
 from . import lint as lint_
 from . import roadmap as roadmap_
-from .project import THROW_BUSES, Project, save
-from .render import RENDERS, arrangement, load_source, _Files
+from .project import THROW_BUSES, Project, safe_filename, save
+from .render import RENDERS, arrangement, check_name, load_source, _Files
 
 REVIEWS = "reviews"
 PLAN = "plan"
@@ -56,7 +57,19 @@ def setup(project: Project) -> int:
     return value
 
 
+def kinds_for(project: Project, target: str) -> tuple[str, ...]:
+    """Which review kinds apply to a target (a render name, or `plan`)."""
+    s = setup(project)
+    if target == PLAN:
+        return ("structure",) if s in PLAN_FIRST else ()
+    return SETUPS[s]
+
+
 def folder(project: Project, target: str, kind: str) -> str:
+    try:
+        check_name(target, "review target")
+    except ValueError as e:
+        raise ReviewError(str(e)) from None
     if kind not in KINDS:
         raise ReviewError(f"a review is one of {', '.join(KINDS)}")
     if target == PLAN and kind != "structure":
@@ -91,46 +104,90 @@ def clock(seconds: float) -> str:
     return f"{int(seconds // 60)}:{seconds % 60:04.1f}"
 
 
-def parse_clock(text) -> float:
+def parse_clock(text) -> float | None:
+    """Parse a timestamp like `1:23.0` (or the start of a range like `1:23–1:28`) into seconds, or None."""
+    if text is None or isinstance(text, bool):
+        return None
     if isinstance(text, (int, float)):
         return float(text)
-    parts = [float(p) for p in str(text).strip().split(":")]
+    raw = str(text).strip()
+    if not raw:
+        return None
+    match = re.search(r"\d+(?::\d+)*(?:\.\d+)?", raw)
+    if not match:
+        return None
+    parts = [float(p) for p in match.group(0).split(":")]
     total = 0.0
     for p in parts:
         total = total * 60 + p
     return total
 
 
+def _parse_bar(flag: dict, project: Project) -> float | None:
+    if "bars" in flag and flag["bars"] is not None:
+        raw = flag["bars"]
+        if isinstance(raw, list) and raw:
+            try:
+                return float(raw[0])
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return float(raw)
+        elif isinstance(raw, str):
+            match = re.search(r"\d+(?:\.\d+)?", raw)
+            if match:
+                return float(match.group(0))
+    if "time" in flag and flag["time"] is not None:
+        seconds = parse_clock(flag["time"])
+        if seconds is not None:
+            return bar_at(project, seconds)
+    return None
+
+
 # ---------------------------------------------------------------- measure
 
-def _render_folder(project: Project, render: str) -> str:
+def _render_report(project: Project, render: str) -> tuple[str, dict]:
+    try:
+        check_name(render, "render name")
+    except ValueError as e:
+        raise ReviewError(str(e)) from None
     path = project.resolve(os.path.join(RENDERS, render))
     if not os.path.exists(os.path.join(path, "render.json")):
         raise ReviewError(f"no render {render!r}")
     with open(os.path.join(path, "render.json"), encoding="utf-8") as f:
         report = json.load(f)
-    if report.get("partial") or not os.path.exists(os.path.join(path, "master.wav")):
+    if report.get("partial") or report.get("mastered") is False or not os.path.exists(os.path.join(path, "master.wav")):
         raise ReviewError(f"{render!r} is an audition or was not mastered; review a full render")
-    return path
+    return path, report
+
+
+def _render_folder(project: Project, render: str) -> str:
+    return _render_report(project, render)[0]
 
 
 def joins(project: Project) -> list[int]:
     """Bars where a section starts or the beat is spliced: a groove or low end placed from
     somewhere other than straight on from what played before it, or a sampled one coming in."""
     out = {int(round(s.start)) for s in project.sections if s.start > 1}
-    last: dict[str, tuple[str, float]] = {}
-    for p in sorted(project.placements, key=lambda p: p.at):
-        if project.role_of(p) not in ("groove", "low-end") or p.bars < 1:
+    # Expand repeats so loop seams are caught and `last` reflects the last repeat's offset
+    spans = []
+    for p in project.placements:
+        if (project.role_of(p) not in ("groove", "low-end") or p.bars < 1
+                or project.target_bus(p.bus) in THROW_BUSES):
             continue
-        key = p.bus
-        straight = key in last and last[key] == (p.source, p.start - p.at)
-        if not straight and p.at > 1 and abs(p.at - round(p.at)) < 1e-6:
-            out.add(int(round(p.at)))
-        last[key] = (p.source, p.start - p.at)
+        for r in range(p.repeat):
+            spans.append((p.at + r * p.bars, p.bus, p.source, p.start))
+    last: dict[str, tuple[str, float]] = {}
+    for at, bus, source, start in sorted(spans, key=lambda x: x[0]):
+        straight = bus in last and last[bus] == (source, start - at)
+        if not straight and at > 1 and abs(at - round(at)) < 1e-6:
+            out.add(int(round(at)))
+        last[bus] = (source, start - at)
     # A sampled beat joins where an instrument comes in, not at each pattern it goes on through
     ends: dict[str, float] = {}
     for p in sorted(project.patterns, key=lambda p: p.at):
-        if project.role_of(p) not in ("groove", "low-end") or p.bars < 1:
+        if (project.role_of(p) not in ("groove", "low-end") or p.bars < 1
+                or project.target_bus(p.bus) in THROW_BUSES):
             continue
         if p.at > ends.get(p.instrument, 0.0) + 1e-6 and p.at > 1 and abs(p.at - round(p.at)) < 1e-6:
             out.add(int(round(p.at)))
@@ -183,7 +240,10 @@ def spots(project: Project, measured: dict) -> list[dict]:
     """The measured places worth a listen, each with its bar, time and reason."""
     out = []
     for j in measured["weak_joins"]:
-        out.append({"bar": j["bar"], "why": f"the downbeat after a join is {-j['difference']:.1f} dB under the bars around it"})
+        diff = j.get("difference")
+        why = ("the downbeat after a join is silent" if diff is None
+               else f"the downbeat after a join is {-diff:.1f} dB under the bars around it")
+        out.append({"bar": j["bar"], "why": why})
     for b in measured["grid_lock"]["jumps"]:
         out.append({"bar": b["bar"], "why": f"the downbeat lands {b['offset_ms'] - b['around_ms']:+.0f} ms from where the bars around it land"})
     runs: list[list[int]] = []
@@ -214,28 +274,37 @@ def _clip(project: Project, master: str, out: str, bar: float) -> str:
 def references(project: Project, bar: float, out_dir: str) -> list[str]:
     """The source stems sounding around a bar, cut as they are before any processing, so a
     listener can tell an artifact already in a separated stem from one the mix made."""
+    os.makedirs(out_dir, exist_ok=True)
     lo, hi = bar - SPOT_BARS, bar + SPOT_BARS
-    sounding = [p for p in project.placements if p.at < hi and p.end > lo and p.bus not in ("Vocal Throws", "Other Throws", "Drum Throws")]
+    sounding = [p for p in project.placements
+                if p.at < hi and p.end > lo and project.target_bus(p.bus) not in THROW_BUSES]
     files = _Files(project)
     made, seen = [], set()
     for p in sounding:
-        key = (p.source, p.stem, round(p.start - p.at, 3))
-        if key in seen:
-            continue
-        seen.add(key)
-        source = project.sources[p.source]
-        loaded = load_source(project, source, files, {p.stem})
-        grid = loaded.grid
-        frm = p.start + (max(lo, p.at) - p.at)
-        to = p.start + (min(hi, p.end) - p.at)
-        t0, t1 = (float(grid.time_at((b - 1) * grid.beats_per_bar)) for b in (frm, to))
-        cut = loaded.stems[p.stem][max(0, int(t0 * project.rate)):max(0, int(t1 * project.rate))]
-        if not len(cut):
-            continue
-        song = project.songs[source.song].title
-        out = os.path.join(out_dir, f"bar {bar:g} - {song} {p.stem} from its bar {frm:g}.m4a")
-        audio.write(out, cut, project.rate, args=["-b:a", "192k"])
-        made.append(out)
+        for r in range(p.repeat):
+            r_at = p.at + r * p.bars
+            r_end = r_at + p.bars
+            if not (r_at < hi and r_end > lo):
+                continue
+            frm = p.start + (max(lo, r_at) - r_at)
+            to = p.start + (min(hi, r_end) - r_at)
+            key = (p.source, p.stem, round(frm, 3), round(to, 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            source = project.sources[p.source]
+            loaded = load_source(project, source, files, {p.stem})
+            grid = loaded.grid
+            t0, t1 = (float(grid.time_at((b - 1) * grid.beats_per_bar)) for b in (frm, to))
+            cut = loaded.stems[p.stem][max(0, int(t0 * project.rate)):max(0, int(t1 * project.rate))]
+            if not len(cut):
+                continue
+            song = project.songs[source.song].title
+            tag = f"{song} ({p.source})" if p.source != source.song else song
+            fname = safe_filename(f"bar {bar:g} - {tag} {p.stem} from its bar {frm:g} to {to:g}") + ".m4a"
+            out = os.path.join(out_dir, fname)
+            audio.write(out, cut, project.rate, args=["-b:a", "192k"])
+            made.append(out)
     # A pattern's raw material is its one-shot, heard with half a second of its stem either side
     playing = {p.instrument for p in project.patterns
                if p.at < hi and p.end > lo and project.target_bus(p.bus) not in THROW_BUSES}
@@ -247,8 +316,10 @@ def references(project: Project, bar: float, out_dir: str) -> list[str]:
                    int((inst.at_s + inst.length_ms / 1000 + 0.5) * project.rate)]
         if not len(cut):
             continue
-        out = os.path.join(out_dir, f"bar {bar:g} - {project.songs[source.song].title} {inst.stem} "
-                                    f"around the {name} sample at {inst.at_s:g} s.m4a".replace("/", "-"))
+        fname = safe_filename(
+            f"bar {bar:g} - {project.songs[source.song].title} {inst.stem} "
+            f"around the {name} sample at {inst.at_s:g} s") + ".m4a"
+        out = os.path.join(out_dir, fname)
         audio.write(out, cut, project.rate, args=["-b:a", "192k"])
         made.append(out)
     return made
@@ -377,6 +448,8 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
     if kind == "structure":
         energy = ""
         if target != PLAN:
+            _, render_report = _render_report(project, target)
+            info["project_sha256"] = render_report.get("project_sha256")
             measured = measure(project, target)
             rows = section_energy(project, measured["energy"])
             stems = [k for k in rows[0] if k != "section"] if rows else []
@@ -392,14 +465,25 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
         _write(os.path.join(out, "packet.json"), json.dumps(info, indent=2, ensure_ascii=False))
         return info
 
-    render_path = _render_folder(project, target)
+    render_path, render_report = _render_report(project, target)
+    info["project_sha256"] = render_report.get("project_sha256")
+    # Clear stale clips from any earlier packet of the same render
+    for sub in ("chunks", "spots", "ab", "instrumental"):
+        shutil.rmtree(os.path.join(out, sub), ignore_errors=True)
     master = os.path.join(render_path, "master.wav")
     measured = measure(project, target)
     found = spots(project, measured)
     for bar in spot_bars:
         found.append({"bar": float(bar), "time": clock(seconds_at(project, bar)), "why": "asked for by the maker"})
 
-    chunks = [] if fixes_only else qa.listening_chunks(master, os.path.join(out, "chunks"))
+    # Inspect accepted flags from `against` first: a global fix (no bar) still needs master chunks
+    old = load(project, against, "listen") if against else None
+    has_global_fix = bool(old and any(
+        (flag.get("answer") or {}).get("decision") == "accept" and flag.get("bar") is None
+        for flag in old["flags"]))
+    need_chunks = (not fixes_only) or has_global_fix
+
+    chunks = qa.listening_chunks(master, os.path.join(out, "chunks")) if need_chunks else []
     chunk_lines = []
     start = 0.0
     total = len(audio.read(master, rate=project.rate)) / project.rate if chunks else 0.0
@@ -419,32 +503,46 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
         info["instrumental"] = inst
 
     # A/B pairs at each spot the last review flagged and the maker accepted
-    if against:
-        old = load(project, against, "listen")
+    accepted_bars: set[float] = set()
+    if against and old is not None:
         old_master = os.path.join(_render_folder(project, against), "master.wav")
         os.makedirs(os.path.join(out, "ab"), exist_ok=True)
-        pairs = []
+        pairs, fix_lines = [], []
         for flag in old["flags"]:
             if (flag.get("answer") or {}).get("decision") != "accept":
                 continue
-            a = _clip(project, old_master, os.path.join(out, "ab", f"{flag['id']} bar {flag['bar']:g} A ({against}).m4a"), flag["bar"])
-            b = _clip(project, master, os.path.join(out, "ab", f"{flag['id']} bar {flag['bar']:g} B ({target}).m4a"), flag["bar"])
+            if flag.get("bar") is None:
+                pairs.append({"flag": flag["id"], "issue": flag["issue"], "a": None, "b": None})
+                fix_lines.append(f"- {flag['id']} (whole mashup): {flag['issue']}")
+                continue
+            bar = float(flag["bar"])
+            accepted_bars.add(bar)
+            a = _clip(project, old_master, os.path.join(out, "ab", f"{flag['id']} bar {bar:g} A ({against}).m4a"), bar)
+            b = _clip(project, master, os.path.join(out, "ab", f"{flag['id']} bar {bar:g} B ({target}).m4a"), bar)
             pairs.append({"flag": flag["id"], "issue": flag["issue"], "a": a, "b": b})
-            found.append({"bar": flag["bar"], "time": flag["time"], "why": f"fixed since {against}: {flag['issue']}"})
-        if pairs:
+            fix_lines.append(f"- {flag['id']}, {flag['issue']}: A `{a}`, B `{b}`")
+            found.append({"bar": bar, "time": flag["time"], "why": f"fixed since {against}: {flag['issue']}"})
+        if fix_lines:
             extras.append(f"Fixes since {against}. A is {against}, B is this render. Say whether each is fixed and nothing new broke:\n\n"
-                          + "\n".join(f"- {p['flag']}, {p['issue']}: A `{p['a']}`, B `{p['b']}`" for p in pairs) + "\n")
+                          + "\n".join(fix_lines) + "\n")
         info["ab"] = pairs
 
-    # Each spot as a clip of the master, and the raw source stems under it where asked
+    # Each spot as a clip of the master, and the raw source stems under it where asked.
+    # Deduplicate clips/references when multiple findings land on the same bar.
     os.makedirs(os.path.join(out, "spots"), exist_ok=True)
     spot_lines = []
-    asked = {float(b) for b in spot_bars} | {f["bar"] for f in (load(project, against, "listen")["flags"] if against else [])}
+    asked = {float(b) for b in spot_bars} | accepted_bars
+    clips_by_bar: dict[float, str] = {}
+    refs_done: set[float] = set()
     for s in sorted(found, key=lambda s: s["bar"]):
-        clip = _clip(project, master, os.path.join(out, "spots", f"bar {s['bar']:g}.m4a"), s["bar"])
-        line = f"- {s['time']} (bar {s['bar']:g}): {s['why']}. Clip: `{clip}`"
-        if s["bar"] in asked:
-            refs = references(project, s["bar"], os.path.join(out, "spots"))
+        bar = float(s["bar"])
+        if bar not in clips_by_bar:
+            clips_by_bar[bar] = _clip(project, master, os.path.join(out, "spots", f"bar {bar:g}.m4a"), bar)
+        clip = clips_by_bar[bar]
+        line = f"- {s['time']} (bar {bar:g}): {s['why']}. Clip: `{clip}`"
+        if bar in asked and bar not in refs_done:
+            refs_done.add(bar)
+            refs = references(project, bar, os.path.join(out, "spots"))
             if refs:
                 line += "\n  The source stems as they are, before processing: " + ", ".join(f"`{r}`" for r in refs)
         spot_lines.append(line)
@@ -499,22 +597,25 @@ def parse_reply(text: str) -> dict:
 
 def record(project: Project, target: str, kind: str, reply: str, reviewer: str) -> dict:
     """Store a reviewer's reply, each flag numbered and placed in bars and time."""
-    if not os.path.exists(os.path.join(folder(project, target, kind), "packet.json")):
+    packet_path = os.path.join(folder(project, target, kind), "packet.json")
+    if not os.path.exists(packet_path):
         raise ReviewError(f"no {kind} packet for {target!r}; make one, then record what the reviewer said of it")
+    with open(packet_path, encoding="utf-8") as f:
+        pkt = json.load(f)
     found = parse_reply(reply)
     flags = []
     for i, f in enumerate(found["flags"], 1):
-        if "bars" in f and isinstance(f["bars"], list) and f["bars"]:
-            bar = float(f["bars"][0])
-        elif "time" in f:
-            bar = bar_at(project, parse_clock(f["time"]))
-        else:
-            bar = None
+        if not isinstance(f, dict):
+            raise ReviewError(f"flag #{i} must be an object")
+        bar = _parse_bar(f, project)
         flags.append({"id": f"F{i}", "bar": bar, "bars": f.get("bars"),
                       "time": clock(seconds_at(project, bar)) if bar is not None else None,
                       "priority": f.get("priority"), "issue": f.get("issue", ""), "fix": f.get("fix"), "answer": None})
+    # Stamp the digests from the packet that was actually reviewed, not whatever edits happened after
     review = {"target": target, "kind": kind, "reviewer": reviewer, "verdict": found.get("verdict"),
-              "plan_sha256": plan_digest(project), "flags": flags, "reply": reply}
+              "plan_sha256": pkt.get("plan_sha256", plan_digest(project)), "flags": flags, "reply": reply}
+    if "project_sha256" in pkt:
+        review["project_sha256"] = pkt["project_sha256"]
     _store(project, review)
     return review
 
@@ -541,14 +642,23 @@ class Status:
     recorded: bool
     open: list
     accepted: list
+    verdict: str | None = None
+    had_flags: bool = False
+    stale: bool = False
 
     @property
     def passed(self) -> bool:
-        return self.recorded and not self.open and not self.accepted
+        unflagged_fail = self.verdict == "needs work" and not self.had_flags
+        return self.recorded and not self.stale and not self.open and not self.accepted and not unflagged_fail
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind, "target": self.target, "recorded": self.recorded, "passed": self.passed,
-                "open": [f["id"] for f in self.open], "accepted": [f["id"] for f in self.accepted]}
+        out = {"kind": self.kind, "target": self.target, "recorded": self.recorded, "passed": self.passed,
+               "open": [f["id"] for f in self.open], "accepted": [f["id"] for f in self.accepted]}
+        if self.stale:
+            out["stale"] = True
+        if self.verdict == "needs work" and not self.had_flags:
+            out["verdict"] = self.verdict
+        return out
 
 
 def status(project: Project, target: str, kind: str) -> Status:
@@ -556,37 +666,66 @@ def status(project: Project, target: str, kind: str) -> Status:
         review = load(project, target, kind)
     except ReviewError:
         return Status(kind, target, False, [], [])
+    stale = False
+    if target == PLAN:
+        stale = review.get("plan_sha256") != plan_digest(project)
+    else:
+        try:
+            _, report = _render_report(project, target)
+            # Any review without a matching project_sha256 cannot be verified against this render
+            if not review.get("project_sha256") or review["project_sha256"] != report.get("project_sha256"):
+                stale = True
+            # A structure review also depends on sections, songs, tone and length
+            if kind == "structure" and review.get("plan_sha256") != plan_digest(project):
+                stale = True
+        except ReviewError:
+            stale = True
     flags = review["flags"]
     return Status(kind, target, True, [f for f in flags if not f.get("answer")],
-                  [f for f in flags if (f.get("answer") or {}).get("decision") == "accept"])
+                  [f for f in flags if (f.get("answer") or {}).get("decision") == "accept"],
+                  verdict=review.get("verdict"), had_flags=bool(flags), stale=stale)
 
 
 def plan_passed(project: Project) -> bool:
     """Whether the plan as it stands passed its structure review, where the setup asks for one."""
     if setup(project) not in PLAN_FIRST:
         return True
-    if not status(project, PLAN, "structure").passed:
-        return False
-    return load(project, PLAN, "structure").get("plan_sha256") == plan_digest(project)
+    return status(project, PLAN, "structure").passed
 
 
-def approve(project: Project, render: str) -> dict:
-    """Set the project's approved to a render once every review its setup asks for has passed."""
-    _render_folder(project, render)
+def verify(project: Project, render: str) -> list[Status]:
+    """Check that a render is current, lint-clean and every review its setup requires has passed."""
+    _, report = _render_report(project, render)
     needed = SETUPS[setup(project)]
     problems = []
+    if lint_.blocking(lint_.lint(project)):
+        problems.append("lint has errors; fix them before approving or exporting")
+    if report.get("project_sha256") != project.digest():
+        problems.append(f"the project file has changed since {render!r} was rendered; render it again")
     if not plan_passed(project):
         problems.append("the plan has not passed its structure review as it stands")
     results = [status(project, render, kind) for kind in needed]
     for s in results:
         if not s.recorded:
             problems.append(f"no {s.kind} review of {render!r}")
+        elif s.stale:
+            problems.append(f"{s.kind}: recorded for an older render or plan of {render!r}; review it again")
+        elif s.verdict == "needs work" and not s.had_flags:
+            problems.append(f"{s.kind}: verdict is 'needs work' with no flags; record a passing review")
         elif s.open:
             problems.append(f"{s.kind}: {', '.join(f['id'] for f in s.open)} not answered")
         elif s.accepted:
             problems.append(f"{s.kind}: {', '.join(f['id'] for f in s.accepted)} accepted, so fixed in a new render")
     if problems:
         raise ReviewError("; ".join(problems))
+    return results
+
+
+def approve(project: Project, render: str) -> dict:
+    """Set the project's approved to a render once every review its setup asks for has passed."""
+    results = verify(project, render)
+    if not project.path:
+        raise ReviewError("project has no file path to save approval to")
     with open(project.path, encoding="utf-8") as f:
         doc = json.load(f)
     doc["approved"] = render

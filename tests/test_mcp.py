@@ -139,3 +139,43 @@ def test_the_maker_is_told_to_sample_in_the_project():
     # Samples made outside are welcome, whole parts are not
     for text in (init["instructions"], mcp.STEPS["place"]):
         assert "script of your own" in text and "syllable" in text
+
+
+def test_mcp_handles_bad_prompt_setup_and_invalid_new_project(tmp_path):
+    reply = talk({"method": "prompts/get",
+                  "params": {"name": "make_mashup", "arguments": {"project": str(tmp_path / "p.json"), "setup": "nope"}}})[0]
+    assert reply["error"]["code"] == -32602
+    bad_args = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": ["not-a-dict"]}})[0]
+    assert bad_args["error"]["code"] == -32602
+    path = str(tmp_path / "bad.json")
+    _, failed = call("new_project", project=path, title="A x B", songs={"a": "A"}, bpm=120, setup=99)
+    assert failed and not os.path.exists(path)
+
+
+def test_review_status_on_plan_checks_structure_only(doc, tmp_path):
+    path = str(tmp_path / "project.json")
+    project.save(path, {**doc, "setup": 4})
+    status, failed = call("review_status", project=path, target="plan")
+    assert not failed and status["needs"] == ["structure"]
+    assert [r["kind"] for r in status["reviews"]] == ["structure"]
+
+
+@needs_ffmpeg
+def test_render_respects_master_false_and_single_stream_source(rendered, tmp_path):
+    path, doc = rendered
+    project.save(str(path), doc)
+    report, failed = call("render", project=str(path), name="unmastered", master=False)
+    assert not failed and "loudness" not in report
+    # Explicit null optional arguments work
+    found, failed = call("source", project=str(path), source="a", start=None, end=None)
+    assert not failed and found["rows"]
+    # Single-stream WAV file given as source.file works in source and one_shots
+    single = {**doc, "sources": {**doc["sources"],
+                                 "wav": {"song": "a", "file": "stems/a/drums.wav",
+                                         "grid": {"bpm": 120.0, "beat_zero": 0.0}}}}
+    s_path = path.parent / "single.json"
+    project.save(str(s_path), single)
+    res, failed = call("source", project=str(s_path), source="wav", start=1, end=3)
+    assert not failed and "Mix" in res["columns"]
+    shots, failed = call("one_shots", project=str(s_path), source="wav", stem="Mix", start=None, end=None, count=2)
+    assert not failed and shots["stem"] == "Mix"

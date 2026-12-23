@@ -42,9 +42,10 @@ def rows(project: Project, findings: list[Finding] | None = None) -> list[dict]:
 
     out = []
     for section in sorted(project.sections, key=lambda s: s.start):
-        breaks = [f"{f.rule}: {f.why}" for f in findings or ()
-                  if f.why and f.rule not in WHOLE and section.start <= f.start < section.end]
-        if section.why:
+        sec_findings = [f for f in findings or ()
+                        if f.why and f.rule not in WHOLE and section.start <= f.start < section.end]
+        breaks = [f"{f.rule}: {f.why}" for f in sec_findings]
+        if section.why and not any(f.why == section.why for f in sec_findings):
             breaks.insert(0, section.why)
         row = {"section": section.name, "bars": [section.start, section.end - section.start],
                     "time": [round(at(section.start), 2), round(at(section.end), 2)],
@@ -56,6 +57,14 @@ def rows(project: Project, findings: list[Finding] | None = None) -> list[dict]:
     return out
 
 
+def _bar_span(start: float, length: float) -> str:
+    whole = abs(start - round(start)) < 1e-6 and abs(length - round(length)) < 1e-6
+    if whole and length >= 1:
+        end = start + length - 1
+        return f"{start:g}–{end:g}" if length != 1 else f"{start:g}"
+    return f"{start:g}–{start + length:g}"
+
+
 def markdown(project: Project, findings: list[Finding] | None = None) -> str:
     """The roadmap as a table, for prompts and for reading."""
     # A column only for a mashup with patterns, so the rest read as they did
@@ -65,13 +74,14 @@ def markdown(project: Project, findings: list[Finding] | None = None) -> str:
              "| --- | --- | --- | --- | --- | --- | --- |" + (" --- |" if sampled else "")]
     for row in rows(project, findings):
         start, length = row["bars"]
-        end = start + length - 1
-        bars = f"{start:g}–{end:g}" if length != 1 else f"{start:g}"
+        bars = _bar_span(start, length)
         time = f"{_clock(row['time'][0])}–{_clock(row['time'][1])}"
         cells = [row["section"], bars, time, row["vocal"] or "none", row["instrumental"] or "none",
                  *([row["sampled"] or "none"] if sampled else []), row["purpose"] or "", "; ".join(row["breaks"])]
         lines.append("| " + " | ".join(c.replace("|", "/") for c in cells) + " |")
-    whole = [f"{f.rule}: {f.why}" for f in findings or () if f.why and f.rule in WHOLE]
+    sections = project.sections
+    whole = [f"{f.rule}: {f.why}" for f in findings or ()
+             if f.why and (f.rule in WHOLE or not any(s.start <= f.start < s.end for s in sections))]
     if whole:
         lines += ["", "Whole mashup: " + "; ".join(whole)]
     return "\n".join(lines) + "\n"

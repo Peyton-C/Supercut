@@ -15,10 +15,14 @@ an answered warning is kept, so the roadmap shows every deliberate rule break.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
+from pcmusic import analysis, audio
 from pcmusic.grid import Grid
 
-from .project import THROW_BUSES, Pattern, Placement, Project, Section
+from .project import THROW_BUSES, Pattern, Placement, Project, Section, Source
+
+_DURATION_CACHE: dict[tuple[str, int, int], float | None] = {}
 
 DEFAULTS = {
     # A clash shorter than this is a pickup or a tail meeting the next phrase. Pickups
@@ -72,7 +76,7 @@ class Finding:
 
 
 def _settings(project: Project) -> dict:
-    return {**DEFAULTS, **project.lint}
+    return {**DEFAULTS, **{k: v for k, v in project.lint.items() if v is not None}}
 
 
 Part = Placement | Pattern
@@ -97,6 +101,39 @@ def _highpassed(p: Part, hz: float) -> bool:
     return any(fx["type"] in ("highpass", "bandpass") and fx.get("hz", fx.get("low", 0)) >= hz for fx in p.fx)
 
 
+def _peak_level_db(p: Part, lo: float, hi: float) -> float:
+    """Loudest gain of a part over mashup bars [lo, hi], including its gain_curve."""
+    curve = p.gain_curve
+    if not curve:
+        return p.level_db
+    if "points" in curve:
+        pts = curve["points"]
+        xs = [bar for bar, _ in pts]
+        ys = [db for _, db in pts]
+        # Linear interpolation in dB (matching render.automation), clamped flat at ends
+        def at(bar: float) -> float:
+            if bar <= xs[0]:
+                return ys[0]
+            if bar >= xs[-1]:
+                return ys[-1]
+            for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+                if x0 <= bar <= x1:
+                    return y0 if x1 == x0 else y0 + (y1 - y0) * (bar - x0) / (x1 - x0)
+            return ys[-1]
+        values = [at(lo), at(hi), *(db for bar, db in pts if lo < bar < hi)]
+        return p.level_db + max(values)
+    steps = curve["steps"]
+    # Before the first step, render.automation leaves the level at 0 dB
+    active = 0.0
+    for bar, db in steps:
+        if bar <= lo:
+            active = db
+        else:
+            break
+    values = [active, *(db for bar, db in steps if lo < bar < hi)]
+    return p.level_db + max(values)
+
+
 def _seconds(grid: Grid, bar: float) -> float:
     return float(grid.time_at((bar - 1) * grid.beats_per_bar))
 
@@ -106,6 +143,97 @@ def _why(*items) -> str | None:
         if item is not None and item.why:
             return item.why
     return None
+
+
+def _file_duration(path: str) -> float | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key not in _DURATION_CACHE:
+        try:
+            streams = audio.streams(path)
+            dur = streams[0]["duration"] if streams else None
+            _DURATION_CACHE[key] = float(dur) if dur and dur > 0 else None
+        except Exception:
+            _DURATION_CACHE[key] = None
+    return _DURATION_CACHE[key]
+
+
+def _source_duration(project: Project, source: Source, mashup_bpm: float) -> float | None:
+    """Duration of a source at the mashup's tempo, from its analysis JSON or audio files on disk."""
+    raw = None
+    src_bpm = source.grid.get("bpm") if source.grid else None
+    if source.analysis:
+        path = project.resolve(source.analysis)
+        if os.path.exists(path):
+            try:
+                doc = analysis.read(path)
+                dur = (doc.get("recording") or {}).get("duration")
+                if dur and dur > 0:
+                    raw = float(dur)
+                if src_bpm is None:
+                    src_bpm = (doc.get("grid") or {}).get("bpm")
+            except Exception:
+                pass
+    if raw is None and source.file:
+        raw = _file_duration(project.resolve(source.file))
+    elif raw is None and source.folder and source.stems:
+        folder = project.resolve(source.folder)
+        found = [d for files in source.stems.values() for f in files
+                 if (d := _file_duration(os.path.join(folder, f))) is not None]
+        if found:
+            raw = max(found)
+    if raw is None:
+        return None
+    if src_bpm and mashup_bpm and src_bpm > 0 and mashup_bpm > 0:
+        return raw * (float(src_bpm) / float(mashup_bpm))
+    return raw
+
+
+def runtime_window(project: Project, s: dict) -> tuple[float, float, bool]:
+    """Allowed runtime [lo, hi] in seconds, scaled from core sources' lengths unless lint.runtime overrides it."""
+    if project.lint.get("runtime") is not None:
+        lo, hi = s["runtime"]
+        return float(lo), float(hi), False
+    mashup_bpm = float(project.grid["bpm"])
+    core_ids = [sid for sid, song in project.songs.items() if not song.cameo]
+    by_song: list[float] = []
+    for sid in core_ids:
+        durs = [d for src in project.sources.values() if src.song == sid
+                if (d := _source_duration(project, src, mashup_bpm)) is not None]
+        if durs:
+            by_song.append(max(durs))
+    if not by_song:
+        lo, hi = DEFAULTS["runtime"]
+        return float(lo), float(hi), False
+    shortest, longest = min(by_song), max(by_song)
+    lo = min(float(DEFAULTS["runtime"][0]), max(30.0, round(shortest * 0.75)))
+    hi = max(float(DEFAULTS["runtime"][1]), float(round(longest)))
+    return lo, hi, True
+
+
+def _sections_overlapping(project: Project, p: Part, min_overlap: float) -> list[tuple[Section, float, float]]:
+    out = []
+    for section in sorted(project.sections, key=lambda x: x.start):
+        lo, hi = max(p.at, section.start), min(p.end, section.end)
+        if hi - lo > min_overlap:
+            out.append((section, lo, hi))
+    return out
+
+
+def _uncovered_bars(project: Project, p: Part) -> float:
+    """Total bars of `p` that fall outside every declared section."""
+    covered = []
+    for section in sorted(project.sections, key=lambda x: x.start):
+        lo, hi = max(p.at, section.start), min(p.end, section.end)
+        if hi > lo:
+            if covered and lo <= covered[-1][1]:
+                covered[-1] = (covered[-1][0], max(covered[-1][1], hi))
+            else:
+                covered.append((lo, hi))
+    return (p.end - p.at) - sum(hi - lo for lo, hi in covered)
 
 
 def _clashes(project: Project, s: dict, out: list[Finding]) -> None:
@@ -130,41 +258,56 @@ def _clashes(project: Project, s: dict, out: list[Finding]) -> None:
 def _layers(project: Project, s: dict, out: list[Finding]) -> None:
     """A drum or melodic layer from a song that does not own the section's instrumental."""
     sounding = _sounding(project)
+    min_overlap = s["overlap_bars"]
     for p in sounding:
         role = project.role_of(p)
-        section = project.section_at(p.at)
-        if role not in LAYER_ROLES or section is None or section.instrumental is None:
+        if role not in LAYER_ROLES:
             continue
-        if project.song_of(p) == section.instrumental:
-            continue
-        owners = [o for o in sounding if project.song_of(o) == section.instrumental
-                  and project.role_of(o) in LAYER_ROLES and _overlap(p, o)[1] - _overlap(p, o)[0] > 0]
-        if not owners:
-            continue
-        loudest = max(o.level_db for o in owners)
-        if _highpassed(p, s["layer_highpass_hz"]) and p.level_db <= loudest - s["layer_under_db"]:
-            continue
-        out.append(Finding("layer", "warning",
-                           f"{_name(p)} layers a {role} over {section.instrumental}'s instrumental; "
-                           f"high-pass it to {s['layer_highpass_hz']:g} Hz and sit it {s['layer_under_db']:g} dB "
-                           f"under, or give a why", p.at, p.end, (p,), section.name, _why(p)))
+        for section, lo, hi in _sections_overlapping(project, p, min_overlap):
+            if section.instrumental is None or project.song_of(p) == section.instrumental:
+                continue
+            owners = [(o, max(lo, o.at), min(hi, o.end)) for o in sounding
+                      if project.song_of(o) == section.instrumental
+                      and project.role_of(o) in LAYER_ROLES
+                      and min(hi, o.end) - max(lo, o.at) > min_overlap]
+            if not owners:
+                continue
+            loudest = max(_peak_level_db(o, ov_lo, ov_hi) for o, ov_lo, ov_hi in owners)
+            guest_peak = max(_peak_level_db(p, ov_lo, ov_hi) for _, ov_lo, ov_hi in owners)
+            if _highpassed(p, s["layer_highpass_hz"]) and guest_peak <= loudest - s["layer_under_db"]:
+                continue
+            out.append(Finding("layer", "warning",
+                               f"{_name(p)} layers a {role} over {section.instrumental}'s instrumental; "
+                               f"high-pass it to {s['layer_highpass_hz']:g} Hz and sit it {s['layer_under_db']:g} dB "
+                               f"under to prevent hyperactive over-layering and mix clutter, or give a why",
+                               lo, hi, (p,), section.name, _why(p)))
 
 
 def _owners(project: Project, s: dict, out: list[Finding]) -> None:
     """Vocals and low end that are not the section's declared owner."""
+    min_overlap = s["overlap_bars"]
     for p in _sounding(project):
-        section = project.section_at(p.at)
-        if section is None:
-            out.append(Finding("unplanned", "warning", f"{_name(p)} starts outside every section",
+        if _uncovered_bars(project, p) > min_overlap:
+            out.append(Finding("unplanned", "warning",
+                               f"{_name(p)} plays outside every section; cover it in the roadmap so reviewers know "
+                               f"what is playing, or give a why",
                                p.at, p.end, (p,), why=_why(p)))
-            continue
         role, song = project.role_of(p), project.song_of(p)
         if project.songs[song].cameo:
             continue
-        owner = {"vocal": section.vocal, "low-end": section.instrumental}.get(role, song)
-        if owner is not None and song != owner and project.target_bus(p.bus) != "Backing":
-            out.append(Finding("owner", "warning", f"{role} from {song} in {section.name}, which {owner} owns",
-                               p.at, p.end, (p,), section.name, _why(p, section)))
+        if role == "vocal" and project.target_bus(p.bus) == "Backing":
+            continue
+        if role not in ("vocal", "low-end"):
+            continue
+        for section, lo, hi in _sections_overlapping(project, p, min_overlap):
+            owner = section.vocal if role == "vocal" else section.instrumental
+            if owner == song:
+                continue
+            owner_desc = f"{owner} owns" if owner is not None else f"declares no {'vocal' if role == 'vocal' else 'instrumental'}"
+            out.append(Finding("owner", "warning",
+                               f"{role} from {song} in {section.name}, which {owner_desc}; one song owns a section "
+                               f"at a time to prevent hyperactive switching and keep the roadmap accurate, or give a why",
+                               lo, hi, (p,), section.name, _why(p, section)))
 
 
 def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
@@ -194,7 +337,9 @@ def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
                 if bars < s["block_bars"] and not first and not last:
                     out.append(Finding("short-block", "warning",
                                        f"{getattr(block[0], key)} holds the {key} for {bars:g} bars "
-                                       f"({', '.join(x.name for x in block)}); commit to {s['block_bars']}",
+                                       f"({', '.join(x.name for x in block)}); commit to {s['block_bars']:g} bars to "
+                                       f"prevent hyperactive switching that resets momentum before a section pays off, "
+                                       f"or give a why",
                                        block[0].start, block[-1].end, section=block[0].name, why=_why(*block)))
             block = [section] if section else []
 
@@ -210,7 +355,9 @@ def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
         bars = straight[-1].end - straight[0].start
         if bars > s["fakeout_bars"]:
             out.append(Finding("fakeout", "warning",
-                               f"{song} plays alone for {bars:g} bars before the mashup starts",
+                               f"{song} plays alone for {bars:g} bars before the mashup starts (over "
+                               f"{s['fakeout_bars']:g}); reveal the mashup earlier so the intro does not stall, "
+                               f"or give a why",
                                straight[0].start, straight[-1].end, section=straight[0].name, why=_why(*straight)))
 
 
@@ -218,7 +365,9 @@ def _songs(project: Project, s: dict, out: list[Finding]) -> None:
     core = [sid for sid, song in project.songs.items() if not song.cameo]
     if len(core) > 2:
         out.append(Finding("third-song", "warning",
-                           f"{len(core)} core songs ({', '.join(core)}); mark the extras as cameos", 1, 1))
+                           f"{len(core)} core songs ({', '.join(core)}); mark extras as cameos to prevent "
+                           f"hyperactive juggling of more than two songs, or answer with lint.third_song_why",
+                           1, 1, why=project.lint.get("third_song_why")))
     grid = Grid.from_dict(project.grid)
     end = project.end_bar()
     bookend = s["bookend_bars"]
@@ -229,34 +378,45 @@ def _songs(project: Project, s: dict, out: list[Finding]) -> None:
         seconds = _seconds(grid, p.end) - _seconds(grid, p.at)
         in_bookend = p.at < 1 + bookend or p.end > end - bookend
         if project.tone == "deadpan" and not in_bookend:
-            out.append(Finding("cameo", "warning", f"{song.id} in the middle; deadpan keeps jokes to the bookends",
+            out.append(Finding("cameo", "warning",
+                               f"{song.id} in the middle; deadpan keeps jokes to the bookends so the middle stays "
+                               f"focused rather than hyperactive, or give a why",
                                p.at, p.end, (p,), why=_why(p)))
         elif seconds > s["cameo_seconds"]:
             out.append(Finding("cameo", "warning",
-                               f"{song.id} plays {seconds:.1f} s; a cameo beyond the pair stays a cue under "
-                               f"{s['cameo_seconds']:g} s", p.at, p.end, (p,), why=_why(p)))
+                               f"{song.id} plays {seconds:.1f} s; keep cameos under {s['cameo_seconds']:g} s to "
+                               f"prevent hyperactive novelty clutter beyond the core pair, or give a why",
+                               p.at, p.end, (p,), why=_why(p)))
 
 
 def _shape(project: Project, s: dict, out: list[Finding]) -> None:
     grid = Grid.from_dict(project.grid)
     end = project.end_bar()
     seconds = _seconds(grid, end) - min(0.0, _seconds(grid, 1))
-    lo, hi = s["runtime"]
+    lo, hi, scaled = runtime_window(project, s)
     if not lo <= seconds <= hi:
+        basis = " (scaled from the sources' lengths)" if scaled else ""
+        reason = ("compressing too short crowds ideas together" if seconds < lo
+                  else "running long can drag past the material")
         out.append(Finding("runtime", "warning",
                            f"runs {int(seconds // 60)}:{seconds % 60:04.1f}, outside "
-                           f"{int(lo // 60)}:{int(lo % 60):02d}–{int(hi // 60)}:{int(hi % 60):02d}", 1, end,
+                           f"{int(lo // 60)}:{int(lo % 60):02d}–{int(hi // 60)}:{int(hi % 60):02d}{basis}; "
+                           f"{reason}, or answer with lint.runtime_why", 1, end,
                            why=project.lint.get("runtime_why")))
-    short = [p for p in _sounding(project) if p.bars < 1]
+    # Expand repeats so a repeated sub-bar chop counts every cut, not just its first bar
+    cuts = [(p.at + r * p.bars, p) for p in _sounding(project) if p.bars < 1 for r in range(p.repeat)]
     bar = 1.0
     while bar < end:
-        inside = [p for p in short if bar <= p.at < bar + 8]
+        inside = [(pos, p) for pos, p in cuts if bar <= pos < bar + 8]
         # One hit cut from several stems at once is one event, not several
-        events = {round(p.at, 3) for p in inside}
+        events = {round(pos, 3) for pos, _ in inside}
         if len(events) > s["busy_per_8"]:
+            parts = tuple({id(p): p for _, p in inside}.values())
             out.append(Finding("busy", "warning",
-                               f"{len(events)} cuts under a bar in bars {bar:g}–{bar + 7:g}",
-                               bar, bar + 8, tuple(inside), why=_why(*inside)))
+                               f"{len(events)} cuts under a bar in bars {bar:g}–{bar + 7:g} (over "
+                               f"{s['busy_per_8']:g}); this prevents hyperactive, cluttered chopping that never lets "
+                               f"the groove settle, or give a why",
+                               bar, bar + 8, parts, why=_why(*parts)))
         bar += 8
 
 

@@ -25,11 +25,11 @@ from dataclasses import dataclass
 from pcmusic import audio, ffmpeg, master, mixchain
 from pcmusic import key as keys
 
-from .project import Project
-from .render import RENDERS
+from . import review as review_
+from .project import Project, safe_filename
+from .render import RENDERS, check_name
 
 STEMS = mixchain.STEMS
-UNSAFE = set('/\\:*?"<>|')
 
 # bejeweled runs in its own environment, so Supercut carries none of its dependencies.
 # This is MASHUP_NOTES.md section 4.E's call, with the comment bejeweled's own sources write.
@@ -80,16 +80,26 @@ def bejeweled_folder(explicit: str | None = None) -> str:
 
 
 def name(project: Project) -> str:
-    if UNSAFE & set(project.title):
-        raise ExportError(f"the title {project.title!r} has a character a file name cannot")
+    """The display title for tags: `<title> (Mashup)`, keeping characters such as `*` and `?`."""
+    if not project.title or not project.title.strip():
+        raise ExportError("project title is empty")
     return f"{project.title} (Mashup)"
 
 
+def filename(project: Project) -> str:
+    """The portable filename on disk, replacing FAT32/exFAT-unsafe chars with `_`."""
+    raw = project.export.get("filename") or name(project)
+    try:
+        return safe_filename(raw)
+    except ValueError as e:
+        raise ExportError(str(e)) from None
+
+
 def paths(project: Project, music: str) -> Paths:
-    title = name(project)
-    return Paths(os.path.join(music, f"{title}.wav"), os.path.join(music, f"{title}.mp3"),
-                 os.path.join(music, "Mashup Stems", title),
-                 os.path.join(music, "Stereo Stems", "Mashups", f"{title}.stem.mp4"))
+    stem = filename(project)
+    return Paths(os.path.join(music, f"{stem}.wav"), os.path.join(music, f"{stem}.mp3"),
+                 os.path.join(music, "Mashup Stems", stem),
+                 os.path.join(music, "Stereo Stems", "Mashups", f"{stem}.stem.mp4"))
 
 
 def tags(project: Project) -> dict:
@@ -98,27 +108,39 @@ def tags(project: Project) -> dict:
     settings = project.export
     if not settings.get("key"):
         raise ExportError("export.key is needed, as Abm or C#; check it by ear or against the sources' keys")
-    key = keys.parse_key(settings["key"]).name
-    artists = [s.artist for s in project.songs.values() if s.artist and not s.cameo]
+    try:
+        key = keys.parse_key(settings["key"]).name
+    except (ValueError, TypeError) as e:
+        raise ExportError(f"export.key: {e}") from None
+    artists = list(dict.fromkeys(s.artist for s in project.songs.values() if s.artist and not s.cameo))
     return {"title": name(project), "artist": settings.get("artist") or project.artist or " & ".join(artists) or None,
-            "album": settings.get("album", "Mashups"), "year": str(settings.get("year", datetime.date.today().year)),
-            "genre": settings.get("genre", "Mashup"), "bpm": float(project.grid["bpm"]), "key": key}
+            "album": settings.get("album") or "Mashups",
+            "year": str(settings.get("year") or datetime.date.today().year),
+            "genre": settings.get("genre") or "Mashup", "bpm": float(project.grid["bpm"]), "key": key}
 
 
 def check(project: Project, render: str, music: str, replace: bool = False) -> tuple[str, dict]:
     """Why the render may not be exported yet, raised; else its folder and its report."""
+    try:
+        check_name(render, "render name")
+    except ValueError as e:
+        raise ExportError(str(e)) from None
     folder = project.resolve(os.path.join(RENDERS, render))
     report_path = os.path.join(folder, "render.json")
     if not os.path.exists(report_path):
         raise ExportError(f"no render {render!r}; render it first")
     with open(report_path, encoding="utf-8") as f:
         report = json.load(f)
-    if report.get("partial") or not os.path.exists(os.path.join(folder, "master.wav")):
+    if report.get("partial") or report.get("mastered") is False or not os.path.exists(os.path.join(folder, "master.wav")):
         raise ExportError(f"{render!r} is an audition or was not mastered; export takes a full render")
     if project.approved != render:
-        raise ExportError(f"{render!r} has not passed review; set \"approved\": {json.dumps(render)} once it has")
+        raise ExportError(f"{render!r} has not been approved; run approve once its reviews have passed")
     if report.get("project_sha256") != project.digest():
         raise ExportError(f"the project file has changed since {render!r} was rendered; render it again")
+    try:
+        review_.verify(project, render)
+    except review_.ReviewError as e:
+        raise ExportError(f"{render!r} has not passed review: {e}") from None
     tags(project)
     existing = paths(project, music).existing()
     if existing and not replace:
@@ -159,11 +181,13 @@ def export(project: Project, render: str, *, music: str | None = None, bejeweled
         audio.write(os.path.join(stems_dir, f"{s}.wav"), locked[s], rate)
 
     mp3 = os.path.join(stage, "master.mp3")
+    mp3_meta = [
+        ("title", meta["title"]), ("artist", meta["artist"]), ("album", meta["album"]),
+        ("date", meta["year"]), ("genre", meta["genre"]), ("TBPM", f"{meta['bpm']:g}"), ("TKEY", meta["key"]),
+    ]
+    meta_args = [arg for k, v in mp3_meta if v is not None for arg in ("-metadata", f"{k}={v}")]
     ffmpeg.run(["-y", "-i", os.path.join(folder, "master.wav"), "-c:a", "libmp3lame", "-b:a", "320k",
-                "-id3v2_version", "3", "-metadata", f"title={meta['title']}", "-metadata", f"artist={meta['artist']}",
-                "-metadata", f"album={meta['album']}", "-metadata", f"date={meta['year']}",
-                "-metadata", f"genre={meta['genre']}", "-metadata", f"TBPM={meta['bpm']:g}",
-                "-metadata", f"TKEY={meta['key']}", mp3])
+                "-id3v2_version", "3", *meta_args, mp3])
 
     stem_file = os.path.join(stage, "master.stem.mp4")
     job = {**meta, "master": os.path.join(stems_dir, "Mix.wav"), "out": stem_file,
