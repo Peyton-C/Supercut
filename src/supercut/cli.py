@@ -60,7 +60,8 @@ def cmd_render(args) -> int:
 def cmd_export(args) -> int:
     project = _load(args.project)
     try:
-        report = export_.export(project, args.render, music=args.music, replace=args.replace)
+        report = export_.export(project, args.render, music=args.music, replace=args.replace,
+                                stem_file=not args.no_stem_file)
     except (export_.ExportError, OSError) as e:
         print(json.dumps({"not_exported": str(e)}, indent=2, ensure_ascii=False))
         return 1
@@ -154,6 +155,13 @@ def cmd_new(args) -> int:
     return 0
 
 
+def _setup_arg(value: str) -> str:
+    try:
+        return project_.normalize_setup(value, parse_str=True)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="supercut", description="Agent-driven mashups")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -164,7 +172,8 @@ def main(argv=None) -> int:
     p.add_argument("--song", action="append", required=True, help="id=Title, once per song")
     p.add_argument("--bpm", type=float, required=True, help="the mashup's tempo")
     p.add_argument("--tone", choices=project_.TONES, default="serious")
-    p.add_argument("--setup", type=int, choices=project_.SETUPS)
+    p.add_argument("--setup", type=_setup_arg, metavar="{none,listen,full}",
+                   help="review mode: none, listen (default), or full")
     p.set_defaults(run=cmd_new)
 
     p = sub.add_parser("check", help="validate and lint a project")
@@ -189,6 +198,7 @@ def main(argv=None) -> int:
     p.add_argument("render", help="the render's name, which the project's approved must name")
     p.add_argument("--music", help="the music folder (default: $SUPERCUT_MUSIC or ~/Music)")
     p.add_argument("--replace", action="store_true", help="write over deliverables already there")
+    p.add_argument("--no-stem-file", action="store_true", help="skip the NI .stem.mp4 file even if bejeweled is installed")
     p.set_defaults(run=cmd_export)
 
     p = sub.add_parser("review", help="review packets, reviewers' flags and the maker's answers")

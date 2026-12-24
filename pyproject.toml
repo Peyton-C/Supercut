@@ -9,6 +9,9 @@ dependencies = [
     "pcmusic",
 ]
 
+[project.urls]
+Repository = "https://github.com/Peyton-C/Supercut"
+
 [project.scripts]
 supercut = "supercut.cli:main"
 
@@ -22,7 +25,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-pcmusic = { path = "../pcmusic_libs", editable = true }
+pcmusic = { git = "https://github.com/Peyton-C/pcmusic_libs.git" }
 
 [tool.pytest.ini_options]
 # notes/ holds the pre-Supercut scripts, some named test_*.py

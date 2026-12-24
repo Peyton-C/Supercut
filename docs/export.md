@@ -6,7 +6,7 @@
 | `<title> (Mashup).wav` | The master, 24-bit |
 | `<title> (Mashup).mp3` | The master at 320 kbps, tagged in ID3v2.3 with title, artist, album, year, genre, `TBPM` and `TKEY` |
 | `Mashup Stems/<title> (Mashup)/` | `Mix.wav`, the master at 24 bits, and `Drums.wav`, `Bass.wav`, `Other.wav` and `Vocals.wav` in 32-bit float |
-| `Stereo Stems/Mashups/<title> (Mashup).stem.mp4` | The NI stem file, made by bejeweled from those five |
+| `Stereo Stems/Mashups/<title> (Mashup).stem.mp4` | Optional NI stem file, made by [bejeweled](https://github.com/Peyton-C/bejeweled) from those five when installed |
 
 ## Checks
 Export refuses, and writes nothing, unless all of these hold.
@@ -19,7 +19,7 @@ Export refuses, and writes nothing, unless all of these hold.
 | No deliverable is there yet | Pass `--replace` to write over them |
 | The stems sum to the master within 0.1 LU, with no lag | The stems are locked to the master by `pcmusic.master.lock_stems`, so muting one on a deck never jumps the level |
 
-Everything is made and checked in the render's folder first, including `bejeweled info` on the stem file, and copied into the music folder last. The report goes in `export.json` beside the render.
+Everything is made and checked in the render's folder first, including `bejeweled info` on the stem file when built, and copied into the music folder last. The report goes in `export.json` beside the render.
 
 ## Tags
 The project's `export` object sets them.
@@ -36,4 +36,4 @@ The project's `export` object sets them.
 The title tag is the project's `title` with ` (Mashup)` after it, untouched so characters such as `*`, `?` and `/` stay in the tags. File names on disk replace `/ \ : * ? " < > |` with `_` so deliverables copy cleanly to FAT32 and exFAT DJ drives. The BPM is the mashup grid's.
 
 ## bejeweled
-bejeweled runs in its own environment, so Supercut needs none of its dependencies. Supercut finds its checkout beside its own, or at `SUPERCUT_BEJEWELED`. bejeweled's config sets the stem file's codec and colours, and its comment reads `bejeweled <version> | source: supercut`.
+[bejeweled](https://github.com/Peyton-C/bejeweled) is optional and runs in its own environment, so Supercut needs none of its dependencies. Supercut finds its checkout beside its own or at `SUPERCUT_BEJEWELED`; without it, or with `--no-stem-file`, export writes the WAV, MP3 and locked stems alone. bejeweled's config sets the stem file's codec and colours, and its comment reads `bejeweled <version> | source: supercut`.

@@ -4,17 +4,15 @@ Supercut writes a packet for each reviewer, records what the reviewer flags, and
 Reviewers are fresh read-only subagents run by the MCP client. The maker hands one the packet's `prompt.md` and records the reply. Each prompt says what is playing, with the roadmap, and asks only how it sounds and flows. A mashup with patterns has a Sampled column in its roadmap, naming what is sampled and from which song. It never asks which song a sound comes from, since the roadmap already says and the models guess wrong.
 
 ## Setups
-The project's `setup` picks who reviews. It defaults to 2.
+The project's `setup` picks which reviews are required before approval. It defaults to `listen`.
 
-| Setup | Maker | Reviews |
-| --- | --- | --- |
-| 1 | Gemini 4 Neon | None |
-| 2 | Gemini 4 Neon | Listen |
-| 3 | Opus or Astra | Listen |
-| 4 | Gemini 4 Neon | Structure of the plan, then structure and listen |
-| 5 | Opus or Astra | Structure of the plan, then structure and listen |
+| Setup | Reviews |
+| --- | --- |
+| `none` | None |
+| `listen` | Listen on each full render |
+| `full` | Structure on the plan, then structure and listen on each full render |
 
-In setups 4 and 5 the plan is reviewed before any audio, and render refuses, auditions included, until that review has passed for the plan as it stands. Changing the songs, sections, tone, title or length is a new plan. Changing placements is not.
+In `full`, the plan is reviewed before any audio, and render refuses, auditions included, until that review has passed for the plan as it stands. Changing the songs, sections, tone, title or length is a new plan. Changing placements is not. Existing projects with numeric setups 1 to 5 still load (1 maps to `none`, 2 and 3 to `listen`, 4 and 5 to `full`).
 
 ## Packets
 `supercut review packet project.json <render> listen|structure` writes the packet to `reviews/<render>/<kind>/`. Use `plan` in place of a render for the structure review before any audio.

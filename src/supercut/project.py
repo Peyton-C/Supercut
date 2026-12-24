@@ -25,8 +25,27 @@ VERSION = 1
 
 ROLES = ("groove", "low-end", "hook", "pad", "vocal", "fx")
 TONES = ("serious", "deadpan", "collision")
-# The maker and reviewer setups; see docs/review.md
-SETUPS = (1, 2, 3, 4, 5)
+# Review modes; numeric 1..5 are kept as aliases for existing project files. See docs/review.md
+SETUPS = ("none", "listen", "full")
+LEGACY_SETUPS = {1: "none", 2: "listen", 3: "listen", 4: "full", 5: "full"}
+
+
+def normalize_setup(value, *, parse_str: bool = False) -> str:
+    """Resolve a review setup (none, listen, full, or legacy 1..5) to its canonical name."""
+    if isinstance(value, bool):
+        raise ValueError(f"setup must be one of {', '.join(SETUPS)}")
+    if value in SETUPS:
+        return value
+    if value in LEGACY_SETUPS:
+        return LEGACY_SETUPS[value]
+    if parse_str and isinstance(value, str):
+        try:
+            n = int(value)
+        except ValueError:
+            n = None
+        if n in LEGACY_SETUPS:
+            return LEGACY_SETUPS[n]
+    raise ValueError(f"setup must be one of {', '.join(SETUPS)}")
 
 # pcmusic.mixchain's buses. A project may add its own, each folding into one of these.
 BUSES = ("Drums", "Bass", "Other", "Vocals", "Backing", "Vocal Throws", "Other Throws", "Drum Throws")
@@ -620,9 +639,11 @@ def parse(doc: dict, path: str | None = None) -> Project:
     tone = r.get(doc, "tone", "", str, default="serious")
     if tone not in TONES:
         r.fail("tone", f"must be one of {', '.join(TONES)}")
-    setup = doc.get("setup", 2)
-    if isinstance(setup, bool) or setup not in SETUPS:
-        r.fail("setup", f"must be one of {', '.join(map(str, SETUPS))}")
+    setup = doc.get("setup", "listen")
+    try:
+        normalize_setup(setup)
+    except ValueError as e:
+        r.fail("setup", str(e).removeprefix("setup "))
     rate = r.get(doc, "rate", "", int, default=44_100)
     if rate <= 0:
         r.fail("rate", "must be more than 0")

@@ -4,12 +4,14 @@ The Supercut of us
 Supercut makes mashups with a model at the wheel. The model writes the mashup as data, a roadmap of sections and the bars of each song's stems placed on one grid, and Supercut checks it against the craft rules, renders it and masters it. The audio work itself is [pcmusic](https://github.com/Peyton-C/pcmusic_libs)'s.
 
 ## Install
-Supercut needs Python 3.11 or newer, uv, and pcmusic checked out beside it as `../pcmusic_libs`. Rendering needs FFmpeg, and a source at another tempo or key needs rubberband, both from Homebrew. Exporting needs bejeweled checked out beside Supercut, or `SUPERCUT_BEJEWELED` set to it.
+Supercut needs Python 3.11 or newer and uv. Rendering needs FFmpeg on your PATH, and a source at another tempo or key needs rubberband (`brew install ffmpeg rubberband` on macOS, `apt install ffmpeg rubberband-cli` on Debian/Ubuntu). Exporting an NI `.stem.mp4` file is optional and uses [bejeweled](https://github.com/Peyton-C/bejeweled) checked out beside Supercut or pointed to by `SUPERCUT_BEJEWELED`.
 
-```
+```sh
 uv sync
 uv run pytest
 ```
+
+Supercut works from stems you already have on disk: separated stems, multitracks or `.stem.mp4` files (such as those made by [bejeweled](https://github.com/Peyton-C/bejeweled)).
 
 ## MCP
 Supercut runs as a stdio MCP server in any client that can edit files, spawn fresh reviewer subagents and pass audio files to a listening model, such as T3 Code (with Antigravity or Codex), Codex or opencode. Register the server command with the path of this checkout:
@@ -18,7 +20,7 @@ Supercut runs as a stdio MCP server in any client that can edit files, spawn fre
 uv run --project /path/to/Supercut --quiet supercut mcp
 ```
 
-For a first mashup, start a session with Gemini 4 Neon as the maker, run the `make_mashup` prompt with the path of a new project file and a brief naming the two songs, and follow it. [docs/mcp.md](docs/mcp.md) has the tools, reviewer models and client setup for T3 Code and opencode.
+For a first mashup, start a session with an agent as the maker, run the `make_mashup` prompt with the path of a new project file and a brief naming the two songs and where their stems live, and follow it. [docs/mcp.md](docs/mcp.md) has the tools, suggested reviewer models and client setup for T3 Code and opencode.
 
 ## Command line
 The same steps by hand:

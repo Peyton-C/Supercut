@@ -194,24 +194,13 @@ wheels = [
 [[package]]
 name = "pcmusic"
 version = "0.1.0"
-source = { editable = "../pcmusic_libs" }
+source = { git = "https://github.com/Peyton-C/pcmusic_libs.git#668786625963157dc275708b2c38d0ef0b3658d4" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "beat-this", marker = "extra == 'grid'", specifier = ">=1.1.0" },
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "scipy", specifier = ">=1.11" },
-]
-provides-extras = ["grid"]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.0" }]
 
 [[package]]
 name = "pluggy"
@@ -409,7 +398,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pcmusic", editable = "../pcmusic_libs" }]
+requires-dist = [{ name = "pcmusic", git = "https://github.com/Peyton-C/pcmusic_libs.git" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.0" }]

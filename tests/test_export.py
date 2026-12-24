@@ -98,3 +98,22 @@ def test_exports_the_four_deliverables(rendered, tmp_path):
     assert tags2["title"] == "Ni**as in Paris x Beta (Mashup)"
     assert "artist" not in tags2
     assert os.path.basename(report2["written"]["mp3"]) == "Ni__as in Paris x Beta (Mashup).mp3"
+
+
+@needs_ffmpeg
+def test_exports_without_bejeweled(rendered, tmp_path, monkeypatch):
+    path, doc = rendered
+    out = tmp_path / "no_stem_file"
+    report = export.export(approve(path, doc), "v1", music=str(out), stem_file=False)
+    where = report["written"]
+    assert set(where) == {"wav", "mp3", "stems"}
+    assert os.path.exists(where["wav"]) and os.path.exists(where["mp3"])
+    assert sorted(os.listdir(where["stems"])) == ["Bass.wav", "Drums.wav", "Mix.wav", "Other.wav", "Vocals.wav"]
+    assert "bejeweled" not in report and "stem_file_info" not in report
+    # Explicit bad bejeweled path still fails loudly
+    with pytest.raises(export.ExportError, match="no bejeweled checkout"):
+        export.bejeweled_folder(str(tmp_path / "missing"))
+    # Absent auto-detected bejeweled returns None instead of blocking export
+    monkeypatch.delenv("SUPERCUT_BEJEWELED", raising=False)
+    monkeypatch.setattr(os.path, "exists", lambda p: False if "bejeweled" in str(p) else os.path.lexists(p))
+    assert export.bejeweled_folder() is None

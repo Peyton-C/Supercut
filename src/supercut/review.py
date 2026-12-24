@@ -29,7 +29,7 @@ from pcmusic.grid import Grid
 
 from . import lint as lint_
 from . import roadmap as roadmap_
-from .project import THROW_BUSES, Project, safe_filename, save
+from .project import THROW_BUSES, Project, normalize_setup, safe_filename, save
 from .render import RENDERS, arrangement, check_name, load_source, _Files
 
 REVIEWS = "reviews"
@@ -37,10 +37,10 @@ PLAN = "plan"
 KINDS = ("listen", "structure")
 
 # Which reviews each setup needs before a render is approved, and whether the plan is
-# reviewed before any audio. Setup 1 is the maker alone; 2 and 3 add a listener; 4 and 5
-# a structure reviewer too, Opus or Astra, who cannot hear but brings other taste.
-SETUPS = {1: (), 2: ("listen",), 3: ("listen",), 4: ("structure", "listen"), 5: ("structure", "listen")}
-PLAN_FIRST = (4, 5)
+# reviewed before any audio. `none` skips review; `listen` checks each render by ear;
+# `full` reviews the plan's structure first, then structure and listen on the render.
+SETUPS = {"none": (), "listen": ("listen",), "full": ("structure", "listen")}
+PLAN_FIRST = ("full",)
 
 # A spot is heard from a bar before it to a bar after
 SPOT_BARS = 1.0
@@ -50,11 +50,11 @@ class ReviewError(RuntimeError):
     pass
 
 
-def setup(project: Project) -> int:
-    value = project.raw.get("setup", 2)
-    if value not in SETUPS:
-        raise ReviewError(f"setup must be one of {', '.join(map(str, SETUPS))}")
-    return value
+def setup(project: Project) -> str:
+    try:
+        return normalize_setup(project.raw.get("setup", "listen"))
+    except ValueError as e:
+        raise ReviewError(str(e)) from None
 
 
 def kinds_for(project: Project, target: str) -> tuple[str, ...]:

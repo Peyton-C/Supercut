@@ -10,7 +10,7 @@ Supercut writes the file with one placement or section a line, so a diff shows w
 | `title` | `<A> x <B>` |
 | `artist` | Optional mashup artist for export tags, before falling back to the core songs' artists |
 | `tone` | `serious`, `deadpan` or `collision`, which sets how strict lint is |
-| `setup` | 1 to 5, who makes and who reviews, 2 by default. See [review.md](review.md) |
+| `setup` | `none`, `listen` (default) or `full`. See [review.md](review.md) |
 | `grid` | The mashup's own grid, as pcmusic writes one: `bpm`, `beat_zero`, and optionally `tempo_changes` and `markers` |
 | `bars` | The mashup's length in bars from bar 1. By default it ends with the last section, placement or pattern |
 | `rate` | 44100 by default |

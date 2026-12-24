@@ -7,7 +7,7 @@ The Lorde song of the same name is where the project gets its name. Where both c
 
 A mashup is named `<A> x <B>`, with a lowercase x, the way its deliverables are titled.
 
-Other software is written as its makers write it: `T3 Code`, `Antigravity`, `Codex`, `opencode`, `opencode-audio`, `FFmpeg`, `rubberband`, `Gemini 4`. The sibling projects are `pcmusic`, `bejeweled`, `Blank Space`, `Crystalize`, `pink diamond`, `Rhinestone Heart`, `Red Wine Supernova`, `Track 10` and `QEngine`, each written as its own AGENTS.md says.
+Other software is written as its makers write it: `T3 Code`, `Antigravity`, `Codex`, `opencode`, `opencode-audio`, `FFmpeg`, `rubberband`, `Gemini 4`. The sibling projects are `pcmusic`, `bejeweled`, `Crystalize`, `pink diamond`, `Rhinestone Heart`, `Track 10` and `QEngine`, each written as its own AGENTS.md says.
 
 ## What goes where
 `README.md` is what someone needs to install Supercut, wire up its MCP server and make a first mashup, nothing more. It does not carry the depth.
@@ -21,7 +21,7 @@ That is mechanism, not evidence, and the distinction matters. That reviewers are
 `notes/` holds `MASHUP_NOTES.md`, the guide written for the agents before Supercut existed, and the pre-Supercut scripts, and is not tracked. Together they are the record of what Supercut must do, not code to import. Once something in them is decided and built, it moves into `docs/` or this file.
 
 ## Documentation voice
-The house style is pink diamond's, the same as bejeweled's, pcmusic's and Red Wine Supernova's. The docs follow it, and a new one should too.
+The house style is pink diamond's, the same as bejeweled's and pcmusic's. The docs follow it, and a new one should too.
 
 **Be short.** Roughly half the length of a first draft. State what Supercut does and, if it is not obvious, why. Then stop.
 
@@ -76,7 +76,7 @@ Supercut keeps only what is specific to mashups. Generic audio work lives in pcm
 | `src/supercut/mcp.py` | The MCP server the maker uses, spoken by hand over stdio as Crystalize does |
 | `opencode/` | Optional reviewer subagents and config block for opencode and opencode-audio |
 
-Supercut adds pcmusic as an editable path dependency, `uv add --editable ../pcmusic_libs`, with the `grid` extra when it tracks beats. bejeweled writes the `.stem.mp4`, and the two share pcmusic's `StemSet`.
+Supercut depends on pcmusic from GitHub in `pyproject.toml`; for local co-development across both repos, use `uv add --editable ../pcmusic_libs`. bejeweled optionally writes the `.stem.mp4`, and the two share pcmusic's `StemSet`.
 
 The arrangement is data, not code. The maker edits entries in the project file and Supercut renders them, so a change never means regenerating a build script. Units are explicit in the data: dB, ms, bars or beats. Analysis results are cached in the project file and never retyped as constants. Each mashup gets its own project folder, with paths relative to it.
 

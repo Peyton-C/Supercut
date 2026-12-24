@@ -50,10 +50,10 @@ def test_an_unknown_method_or_argument_is_refused(doc, tmp_path):
 def test_a_new_project_is_written_once(tmp_path):
     path = str(tmp_path / "mashup" / "project.json")
     made, failed = call("new_project", project=path, title="Alpha x Beta", songs={"a": {"title": "Alpha"}, "b": "Beta"},
-                        bpm=120, setup=4)
-    assert not failed and made["setup"] == 4
+                        bpm=120, setup="full")
+    assert not failed and made["setup"] == "full"
     p = project.load(path)
-    assert p.songs["b"].title == "Beta" and p.raw["setup"] == 4
+    assert p.songs["b"].title == "Beta" and p.raw["setup"] == "full"
     text, failed = call("new_project", project=path, title="Alpha x Beta", songs={"a": "Alpha"}, bpm=120)
     assert failed and "is there already" in text
 
@@ -67,11 +67,11 @@ def test_problems_come_back_as_the_project_file_names_them(doc, tmp_path):
 
 def test_the_steps_follow_the_setup(doc, tmp_path):
     path = tmp_path / "project.json"
-    project.save(str(path), {**doc, "setup": 4})
+    project.save(str(path), {**doc, "setup": "full"})
     reply = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}})[0]
     text = reply["result"]["messages"][0]["content"]["text"]
-    assert "setup 4" in text and "structure packet for the plan" in text and "listen packet" in text
-    project.save(str(path), {**doc, "setup": 1})
+    assert "setup full" in text and "structure packet for the plan" in text and "listen packet" in text
+    project.save(str(path), {**doc, "setup": "none"})
     reply = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}})[0]
     text = reply["result"]["messages"][0]["content"]["text"]
     assert "listen packet" not in text and "export" in text
@@ -93,7 +93,7 @@ def test_a_plan_review_through_the_tools(doc, tmp_path):
                        why="Beta's verse runs that long")
     assert answered == {"flag": "F1", "decision": "reject", "why": "Beta's verse runs that long"}
     status, _ = call("review_status", project=path)
-    assert status == {"setup": 5, "needs": ["structure", "listen"], "plan_passed": True}
+    assert status == {"setup": "full", "needs": ["structure", "listen"], "plan_passed": True}
 
 
 @needs_ffmpeg

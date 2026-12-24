@@ -57,17 +57,16 @@ INSTRUCTIONS = (
     f"{FIELDS} has every field of the project file."
 )
 
-# Recommended reviewer models, the usual choice first. Which one reviews is the user's call,
-# given in the brief, since the setups are compared head to head. The MCP client runs a fresh
-# read-only subagent on that model (or its matching opencode agent, if those are installed).
+# Suggested reviewer models, usual defaults first. Any audio-capable or text model the MCP
+# client provides works; the brief can name a specific one.
 REVIEWERS = {
-    "listen": ["gemini-4-carbon", "gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen"],
+    "listen": ["gemini-4-carbon", "gemini-4-neon", "codex", "gemini-4-argon"],
     "structure": ["claude-opus-5-5", "gpt-6.2-astra"],
 }
-LISTENER = ("a fresh read-only subagent that can hear audio "
-            "(Gemini 4 Carbon, Neon, Argon or Hydrogen, as the brief says, Carbon if it does not)")
+LISTENER = ("a fresh read-only subagent on an audio-capable model "
+            "(such as Gemini 4 Carbon, Gemini 4 Neon or Codex, as the brief says)")
 STRUCTURE = ("a fresh read-only subagent for structure "
-             "(Opus 5.5 or GPT 6.2 Astra, as the brief says, Opus if it does not)")
+             "(such as Opus 5.5 or GPT 6.2 Astra, as the brief says)")
 
 PROJECT = {"type": "string", "description": "The project file's path, absolute or from the workspace"}
 TARGET = {"type": "string", "description": "A render's name, such as v2, or plan for the structure review before any audio"}
@@ -88,7 +87,8 @@ TOOLS = [
            "songs": {"type": "object", "description": "Song id to {title, artist}, such as {\"fnaf\": {\"title\": \"Five Nights at Freddy's\", \"artist\": \"The Living Tombstone\"}}"},
            "bpm": {"type": "number", "description": "The mashup's tempo"},
            "tone": {"type": "string", "enum": list(project_.TONES)},
-           "setup": {"type": "integer", "enum": list(project_.SETUPS), "description": "Who reviews; 2 by default"}},
+           "setup": {"type": "string", "enum": list(project_.SETUPS),
+                     "description": "Review mode: none, listen (default), or full"}},
           ("project", "title", "songs", "bpm")),
     _tool("source",
           "One source's stems per bar on its own grid: each bar's start in seconds and each stem's "
@@ -151,9 +151,12 @@ TOOLS = [
           "Approve a render once every review its setup needs has passed: each recorded, every flag answered, none accepted.",
           {"render": {"type": "string"}}, ("project", "render")),
     _tool("export",
-          "Write an approved render's deliverables to the music folder: WAV, MP3, the stems and the NI stem "
-          "file. Needs the project's export.key set. Refuses to write over existing deliverables unless replace.",
-          {"render": {"type": "string"}, "replace": {"type": "boolean"}}, ("project", "render")),
+          "Write an approved render's deliverables to the music folder: WAV, MP3, the stems, and the NI stem "
+          "file when bejeweled is installed. Needs the project's export.key set. Refuses to write over existing "
+          "deliverables unless replace.",
+          {"render": {"type": "string"}, "replace": {"type": "boolean"},
+           "stem_file": {"type": "boolean", "description": "Build the NI .stem.mp4 via bejeweled when installed; true by default"}},
+          ("project", "render")),
 ]
 
 STEPS = {
@@ -180,13 +183,7 @@ def _make_mashup(args: dict) -> str:
     try:
         setup = review_.setup(project_.load(path))
     except (project_.ProjectError, OSError):
-        raw_setup = args.get("setup", 2)
-        try:
-            setup = int(raw_setup)
-        except (TypeError, ValueError):
-            raise ValueError(f"setup must be one of {', '.join(map(str, project_.SETUPS))}") from None
-        if setup not in project_.SETUPS:
-            raise ValueError(f"setup must be one of {', '.join(map(str, project_.SETUPS))}")
+        setup = project_.normalize_setup(args.get("setup", "listen"), parse_str=True)
     reviews = review_.SETUPS.get(setup, ())
     steps = [STEPS["plan"]]
     if setup in review_.PLAN_FIRST:
@@ -354,12 +351,12 @@ class Server:
         doc = project_.new(args["title"], songs, {"bpm": float(args["bpm"]), "beat_zero": 0.0},
                            tone=args.get("tone") if args.get("tone") is not None else "serious")
         if args.get("setup") is not None:
-            doc["setup"] = args["setup"]
+            doc["setup"] = project_.normalize_setup(args["setup"], parse_str=True)
         # Validate before writing so bad tone, setup or bpm never leaves an unloadable file on disk
         project_.parse(doc, path)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         project_.save(path, doc)
-        return {"project": os.path.abspath(path), "setup": doc.get("setup", 2)}
+        return {"project": os.path.abspath(path), "setup": doc.get("setup", "listen")}
 
     @staticmethod
     def _stems(p: project_.Project, name: str, *, include_mix: bool = False):
@@ -478,7 +475,8 @@ class Server:
         return review_.approve(self._load(args), args["render"])
 
     def _tool_export(self, args: dict) -> dict:
-        return export_.export(self._load(args), args["render"], replace=bool(args.get("replace")))
+        return export_.export(self._load(args), args["render"], replace=bool(args.get("replace")),
+                              stem_file=args.get("stem_file", True))
 
 
 def main() -> int:

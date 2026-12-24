@@ -38,16 +38,19 @@ ln -s /path/to/Supercut/opencode/agents/supercut-*.md ~/.config/opencode/agents/
 Upstream opencode carries audio on Gemini, OpenAI Responses and Muse. Use `opencode-audio` if you need Chat Completions, Mistral or stricter format checks.
 
 ## Reviewers
+Supercut works with any audio-capable model for listen reviews and any text model for structure reviews. These are the models tested with it:
+
 | Model | Reviews | opencode agent |
 | --- | --- | --- |
-| Gemini 4 Carbon | Listen packets. The best ears with Neon, and the default | `supercut-listener-carbon` |
+| Gemini 4 Carbon | Listen packets. Strong ears with Neon | `supercut-listener-carbon` |
 | Gemini 4 Neon | Listen packets | `supercut-listener-neon` |
+| Codex | Listen packets, in T3 Code or Codex directly | |
 | Gemini 4 Argon | Listen packets. Cheaper, for a pass over a few fixes | `supercut-listener-argon` |
 | Gemini 4 Hydrogen | Listen packets. The weakest ears of the four | `supercut-listener-hydrogen` |
-| Opus 5.5 | Structure packets, from the roadmap, lint and energy. The default | `supercut-structure-opus` |
+| Opus 5.5 | Structure packets, from the roadmap, lint and energy | `supercut-structure-opus` |
 | GPT 6.2 Astra | Structure packets | `supercut-structure-astra` |
 
-A listener hears each chunk through its file-reading tool, which sends the audio to the model. Reviewers change no files. Name the reviewer in the brief, "listen with Argon", and the maker hands the packet to it; otherwise it uses the default.
+A listener hears each chunk through its file-reading tool, which sends the audio to the model. Reviewers change no files. Name a model in the brief, "listen with Argon", and the maker hands the packet to it; otherwise it picks a default your client provides.
 
 ## Tools
 Every tool takes `project`, the project file's path. The maker edits the project file with its own edit tool. The tools do the rest.

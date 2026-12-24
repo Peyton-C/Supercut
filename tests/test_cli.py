@@ -7,15 +7,19 @@ from supercut import cli, project
 def test_new_creates_parent_dir_and_refuses_overwrite(tmp_path, capsys):
     target = tmp_path / "mashup" / "project.json"
     rc = cli.main(["new", str(target), "--title", "Alpha x Beta", "--song", "a=Alpha", "--song", "b=Beta",
-                   "--bpm", "120", "--setup", "4"])
+                   "--bpm", "120", "--setup", "full"])
     assert rc == 0 and target.exists()
     p = project.load(str(target))
-    assert p.raw["setup"] == 4 and p.title == "Alpha x Beta"
+    assert p.raw["setup"] == "full" and p.title == "Alpha x Beta"
     # Second call refuses to overwrite
     rc2 = cli.main(["new", str(target), "--title", "Alpha x Beta", "--song", "a=Alpha", "--bpm", "120"])
     assert rc2 == 1
     out = capsys.readouterr().out
     assert "already" in out
+    # Legacy numeric setup still maps to canonical mode
+    legacy = tmp_path / "legacy" / "project.json"
+    assert cli.main(["new", str(legacy), "--title", "Alpha x Beta", "--song", "a=Alpha", "--bpm", "120", "--setup", "4"]) == 0
+    assert project.load(str(legacy)).raw["setup"] == "full"
 
 
 def test_check_roadmap_and_review_status_plan(doc, tmp_path, capsys):
