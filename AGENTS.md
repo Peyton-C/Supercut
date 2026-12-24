@@ -7,10 +7,10 @@ The Lorde song of the same name is where the project gets its name. Where both c
 
 A mashup is named `<A> x <B>`, with a lowercase x, the way its deliverables are titled.
 
-Other software is written as its makers write it: `opencode`, `opencode-audio`, `FFmpeg`, `rubberband`, `Gemini 4`. The sibling projects are `pcmusic`, `bejeweled`, `Blank Space`, `Crystalize`, `pink diamond`, `Rhinestone Heart`, `Red Wine Supernova`, `Track 10` and `QEngine`, each written as its own AGENTS.md says.
+Other software is written as its makers write it: `T3 Code`, `Antigravity`, `Codex`, `opencode`, `opencode-audio`, `FFmpeg`, `rubberband`, `Gemini 4`. The sibling projects are `pcmusic`, `bejeweled`, `Blank Space`, `Crystalize`, `pink diamond`, `Rhinestone Heart`, `Red Wine Supernova`, `Track 10` and `QEngine`, each written as its own AGENTS.md says.
 
 ## What goes where
-`README.md` is what someone needs to install Supercut, add it to opencode-audio and make a first mashup, nothing more. It does not carry the depth.
+`README.md` is what someone needs to install Supercut, wire up its MCP server and make a first mashup, nothing more. It does not carry the depth.
 
 `docs/`, when it exists, holds one file per subject, and those files own it: the project file, the roadmap and lint, the review loop, deliverables. A doc should stand on its own rather than assume the reader came through another one.
 
@@ -49,7 +49,7 @@ Once a doc has been rewritten to this style, it is right where it contradicts th
 Supercut is an agent-driven mashup tool. The model works through Supercut's tools, and Supercut works through pcmusic.
 
 ```
-opencode-audio          Supercut MCP server          pcmusic
+MCP client              Supercut MCP server          pcmusic
 maker, reviewers  ->    project file, roadmap,  ->   grid, analysis, arrange,
 (subagents)             lint, review, export         mix chain, master, QA, stems
 ```
@@ -74,7 +74,7 @@ Supercut keeps only what is specific to mashups. Generic audio work lives in pcm
 | `src/supercut/export.py` | An approved render's deliverables, its stem file made by bejeweled in its own environment |
 | `src/supercut/cli.py` | The `supercut` command |
 | `src/supercut/mcp.py` | The MCP server the maker uses, spoken by hand over stdio as Crystalize does |
-| `opencode/` | The reviewer subagents and the config block for opencode-audio |
+| `opencode/` | Optional reviewer subagents and config block for opencode and opencode-audio |
 
 Supercut adds pcmusic as an editable path dependency, `uv add --editable ../pcmusic_libs`, with the `grid` extra when it tracks beats. bejeweled writes the `.stem.mp4`, and the two share pcmusic's `StemSet`.
 
@@ -88,7 +88,7 @@ Reviewers are always told what is playing and asked only how it sounds and flows
 
 Deliverables are written only by export, after the review loop has passed. A render never writes into the music library.
 
-Supercut runs only in opencode-audio. The maker reaches Supercut through its MCP server and the reviewers are opencode-audio subagents. Do not add a wrapper, a second harness or ACP support without asking.
+Supercut is an MCP server and CLI, not a harness. The maker reaches Supercut through its MCP server and the MCP client runs the reviewers as fresh subagents, with an audio-capable file reader for listen reviews (such as Antigravity or Codex in T3 Code, Codex directly, opencode or opencode-audio). Do not add a wrapper, a custom agent loop or ACP support without asking.
 
 Python, managed with uv. Tests run with `uv run pytest`. The first acceptance test is rebuilding a finished mashup from data and comparing it with the shipped render. Nothing replaces listening, so say which mashup and section a change was tried on, and which it was not.
 

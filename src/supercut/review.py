@@ -327,7 +327,7 @@ def references(project: Project, bar: float, out_dir: str) -> list[str]:
 
 # ---------------------------------------------------------------- prompts
 
-LISTEN_PROMPT = """You are an honest, expert audio engineer and mashup critic. Listen to the whole of this mashup and say how it sounds and flows.
+LISTEN_PROMPT = """You are an honest, expert audio engineer and mashup critic. Listen to the whole of this mashup and say how it sounds and flows. Change no files.
 
 # What is playing
 {what}
@@ -336,7 +336,7 @@ The roadmap below says which song every part comes from. Take it as given: do no
 
 {roadmap}
 # What to listen to
-The master, in consecutive chunks. Listen to every one, in order, and give times as full-song times.
+The master, in consecutive chunks. Read every audio file listed below with your file-reading tool, in order, and listen to each one before you judge it. Give times as full-song times.
 
 {chunks}
 {extras}
@@ -364,7 +364,7 @@ Write your critique, then end with one JSON block, the problems worth fixing, mo
 ```
 """
 
-STRUCTURE_PROMPT = """You review the structure of a mashup{when}. You cannot hear it; judge it from the data below.
+STRUCTURE_PROMPT = """You review the structure of a mashup{when}. You cannot hear it, and you do not need to: judge it from the data below. Change no files.
 
 # What is playing
 {what}

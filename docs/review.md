@@ -1,7 +1,7 @@
 # Review
 Supercut writes a packet for each reviewer, records what the reviewer flags, and keeps the maker's answer to every flag. A render is approved, and can be exported, once every review its setup asks for has passed.
 
-Reviewers are opencode-audio subagents. The maker hands one the packet's `prompt.md` and records the reply. Each prompt says what is playing, with the roadmap, and asks only how it sounds and flows. A mashup with patterns has a Sampled column in its roadmap, naming what is sampled and from which song. It never asks which song a sound comes from, since the roadmap already says and the models guess wrong.
+Reviewers are fresh read-only subagents run by the MCP client. The maker hands one the packet's `prompt.md` and records the reply. Each prompt says what is playing, with the roadmap, and asks only how it sounds and flows. A mashup with patterns has a Sampled column in its roadmap, naming what is sampled and from which song. It never asks which song a sound comes from, since the roadmap already says and the models guess wrong.
 
 ## Setups
 The project's `setup` picks who reviews. It defaults to 2.

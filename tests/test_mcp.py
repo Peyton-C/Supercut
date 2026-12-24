@@ -70,11 +70,11 @@ def test_the_steps_follow_the_setup(doc, tmp_path):
     project.save(str(path), {**doc, "setup": 4})
     reply = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}})[0]
     text = reply["result"]["messages"][0]["content"]["text"]
-    assert "setup 4" in text and "structure packet for the plan" in text and "supercut-listener" in text
+    assert "setup 4" in text and "structure packet for the plan" in text and "listen packet" in text
     project.save(str(path), {**doc, "setup": 1})
     reply = talk({"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}})[0]
     text = reply["result"]["messages"][0]["content"]["text"]
-    assert "supercut-listener" not in text and "export" in text
+    assert "listen packet" not in text and "export" in text
     assert talk({"method": "prompts/get", "params": {"name": "make_mashup"}})[0]["error"]["message"] == "make_mashup needs project"
 
 
@@ -84,7 +84,8 @@ def test_a_plan_review_through_the_tools(doc, tmp_path):
     blocked, failed = call("render", project=path, name="a1", start=1, end=2)
     assert failed and "reviews the plan's structure" in blocked
     packet, _ = call("review_packet", project=path, target="plan", kind="structure")
-    assert packet["hand_to"] == ["supercut-structure-opus", "supercut-structure-astra"] and packet["ask"].startswith("Read ")
+    assert packet["models"] == ["claude-opus-5-5", "gpt-6.2-astra"] and packet["ask"].startswith("Read ")
+    assert "Change no files." in open(packet["prompt"], encoding="utf-8").read()
     reply = 'Fine.\n```json\n{"verdict": "ready", "flags": [{"bars": [9, 32], "priority": 2, "issue": "a long verse"}]}\n```'
     recorded, _ = call("record_review", project=path, target="plan", kind="structure", reply=reply, reviewer="astra")
     assert recorded["flags"][0]["id"] == "F1" and recorded["flags"][0]["bar"] == 9

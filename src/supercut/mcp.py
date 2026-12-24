@@ -1,12 +1,13 @@
-"""Supercut as a Model Context Protocol server, for the maker in opencode-audio.
+"""Supercut as a Model Context Protocol server, over stdin and stdout.
 
 The protocol is spoken by hand, newline-delimited JSON-RPC over stdin and stdout, as
 Crystalize and bejeweled do: the tools need a few dozen lines of it.
 
 The maker edits the project file with its own edit tool, since the arrangement is data and
 save() writes one placement a line for that. These tools do what an edit cannot: check,
-render, measure, review and export. Reviewers are opencode-audio subagents, which hear a
-packet's chunks through the read tool, so no tool here sends audio.
+render, measure, review and export. Reviewers are fresh read-only subagents run by the MCP
+client; listeners hear a packet's clips through their file-reading tool, so no tool here
+sends audio.
 """
 from __future__ import annotations
 
@@ -56,15 +57,17 @@ INSTRUCTIONS = (
     f"{FIELDS} has every field of the project file."
 )
 
-# The reviewer subagents in opencode/agents, one per model, the usual choice first. Which one
-# reviews is the user's call, given in the brief, since the setups are compared head to head.
+# Recommended reviewer models, the usual choice first. Which one reviews is the user's call,
+# given in the brief, since the setups are compared head to head. The MCP client runs a fresh
+# read-only subagent on that model (or its matching opencode agent, if those are installed).
 REVIEWERS = {
-    "listen": ["supercut-listener-carbon", "supercut-listener-neon", "supercut-listener-argon",
-               "supercut-listener-hydrogen"],
-    "structure": ["supercut-structure-opus", "supercut-structure-astra"],
+    "listen": ["gemini-4-carbon", "gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen"],
+    "structure": ["claude-opus-5-5", "gpt-6.2-astra"],
 }
-LISTENER = "a supercut-listener subagent (carbon, neon, argon or hydrogen, as the brief says, carbon if it does not)"
-STRUCTURE = "a supercut-structure subagent (opus or astra, as the brief says, opus if it does not)"
+LISTENER = ("a fresh read-only subagent that can hear audio "
+            "(Gemini 4 Carbon, Neon, Argon or Hydrogen, as the brief says, Carbon if it does not)")
+STRUCTURE = ("a fresh read-only subagent for structure "
+             "(Opus 5.5 or GPT 6.2 Astra, as the brief says, Opus if it does not)")
 
 PROJECT = {"type": "string", "description": "The project file's path, absolute or from the workspace"}
 TARGET = {"type": "string", "description": "A render's name, such as v2, or plan for the structure review before any audio"}
@@ -122,8 +125,8 @@ TOOLS = [
           ("project", "name")),
     _tool("review_packet",
           "Make a reviewer's packet: a prompt.md and the clips it lists. Hand the prompt's path to a "
-          "supercut-listener-* subagent for a listen review, or a supercut-structure-* one for a structure "
-          "review, and pass its whole reply to record_review.",
+          "fresh read-only subagent on a listener model for a listen review, or a structure model for a "
+          "structure review, and pass its whole reply to record_review.",
           {"target": TARGET, "kind": KIND,
            "against": {"type": "string", "description": "An earlier render; adds A/B clips at each flag accepted in its listen review"},
            "spots": {"type": "array", "items": {"type": "number"}, "description": "Bars to clip, with the raw source stems under each"},
@@ -134,7 +137,7 @@ TOOLS = [
           "Store a reviewer's reply. Its flags are numbered F1, F2 and so on, each placed in bars and time.",
           {"target": TARGET, "kind": KIND,
            "reply": {"type": "string", "description": "The reviewer's whole reply, ending in its JSON block"},
-           "reviewer": {"type": "string", "description": "The subagent that reviewed, such as supercut-listener-carbon"}},
+           "reviewer": {"type": "string", "description": "The model that reviewed, such as gemini-4-neon or claude-opus-5-5"}},
           ("project", "target", "kind", "reply", "reviewer")),
     _tool("answer_flag",
           "Accept a flag, to fix in the next render, or reject it, as wrong or deliberate. The why is required either way.",
@@ -429,8 +432,8 @@ class Server:
         info = review_.packet(self._load(args), args["target"], args["kind"], against=args.get("against"),
                               spot_bars=args.get("spots") or [], instrumental=bool(args.get("instrumental")),
                               fixes_only=bool(args.get("fixes_only")))
-        out = {"prompt": info["prompt"], "hand_to": REVIEWERS[args["kind"]],
-               "ask": f"Read {info['prompt']} and do what it says."}
+        out = {"prompt": info["prompt"], "models": REVIEWERS[args["kind"]],
+               "ask": f"Read {info['prompt']} and do what it says. Change no files."}
         if "chunks" in info:
             out["chunks"] = len(info["chunks"])
             out["spots"] = [f"{s['time']} bar {s['bar']:g}: {s['why']}" for s in info["spots"] if s.get("bar") is not None]
@@ -480,7 +483,7 @@ class Server:
 
 def main() -> int:
     # The protocol owns stdout. Anything else that writes there, FFmpeg or a stray print in a
-    # library, goes to stderr instead, where opencode-audio keeps the server's log
+    # library, goes to stderr instead, where the MCP client keeps the server's log
     out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     return Server(sys.stdin, out).run()

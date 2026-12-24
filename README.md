@@ -11,20 +11,14 @@ uv sync
 uv run pytest
 ```
 
-## opencode-audio
-Supercut runs in opencode-audio. Add its MCP server to `opencode.json`, with the path of this checkout:
-
-```json
-{"mcp": {"servers": {"supercut": {"type": "local", "command": ["uv", "run", "--project", "/path/to/Supercut", "--quiet", "supercut", "mcp"]}}}}
-```
-
-Link the reviewer subagents, one per model, into opencode-audio's agents folder:
+## MCP
+Supercut runs as a stdio MCP server in any client that can edit files, spawn fresh reviewer subagents and pass audio files to a listening model, such as T3 Code (with Antigravity or Codex), Codex or opencode. Register the server command with the path of this checkout:
 
 ```sh
-ln -s /path/to/Supercut/opencode/agents/supercut-*.md ~/.config/opencode/agents/
+uv run --project /path/to/Supercut --quiet supercut mcp
 ```
 
-For a first mashup, start a session with Gemini 4 Neon as the maker, run the `make_mashup` prompt with the path of a new project file and a brief naming the two songs, and follow it. [docs/mcp.md](docs/mcp.md) has the tools and the reviewers' models.
+For a first mashup, start a session with Gemini 4 Neon as the maker, run the `make_mashup` prompt with the path of a new project file and a brief naming the two songs, and follow it. [docs/mcp.md](docs/mcp.md) has the tools, reviewer models and client setup for T3 Code and opencode.
 
 ## Command line
 The same steps by hand:
@@ -46,7 +40,7 @@ uv run supercut export mashup/project.json v1
 
 | Doc | What |
 | --- | --- |
-| [docs/mcp.md](docs/mcp.md) | The MCP server, its tools and the reviewer subagents |
+| [docs/mcp.md](docs/mcp.md) | The MCP server, its tools, reviewer models and client setup |
 | [docs/craft.md](docs/craft.md) | What makes a mashup work: stems, pairing, tempo, key, structure and levels |
 | [docs/project.md](docs/project.md) | The project file: songs, sources, sections, placements, sampled patterns, windows |
 | [docs/lint.md](docs/lint.md) | The rules a project is checked against |

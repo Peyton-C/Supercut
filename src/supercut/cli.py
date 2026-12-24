@@ -231,7 +231,7 @@ def main(argv=None) -> int:
     p.add_argument("render")
     p.set_defaults(run=_review(_approve))
 
-    p = sub.add_parser("mcp", help="run the MCP server for opencode-audio, over stdin and stdout")
+    p = sub.add_parser("mcp", help="run the MCP server over stdin and stdout")
     p.set_defaults(run=cmd_mcp)
 
     args = parser.parse_args(argv)
