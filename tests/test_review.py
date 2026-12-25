@@ -51,6 +51,33 @@ def test_a_structure_packet_says_what_is_playing_and_never_asks_whose_it_is(doc,
     assert "Do not ask which song a sound comes from" in text
 
 
+def test_only_what_is_placed_shifted_is_called_shifted(doc):
+    def alpha():
+        return next(line for line in review._what(project.parse(doc)).splitlines() if line.startswith("- Alpha"))
+
+    # A shifted copy that plays nothing shifts nothing
+    doc["sources"]["a_up"] = {"like": "a", "semitones": 2}
+    assert alpha() == "- Alpha by A"
+    # One bar of bass from it does not make the song's vocal shifted
+    doc["placements"][1]["bars"] = 33
+    doc["placements"].insert(2, {"bus": "Bass", "source": "a_up", "stem": "Bass", "at": 34, "from": 36, "bars": 1})
+    assert alpha() == "- Alpha by A, shifted only in part: Bass +2 semitones at bar 34; the rest is not shifted"
+    # Bars that touch run together, and a stem that is always shifted needs no bars
+    doc["placements"].insert(3, {"bus": "Bass", "source": "a_up", "stem": "Bass", "at": 35, "from": 37, "bars": 2})
+    doc["placements"][-1]["source"] = "a_up"
+    assert alpha() == ("- Alpha by A, shifted only in part: Bass +2 semitones at bars 34–36; "
+                       "Vocals +2 semitones; the rest is not shifted")
+    # Everything at one shift is the whole song
+    for p in doc["placements"]:
+        p["source"] = p["source"].replace("a_up", "a").replace("a", "a_up")
+    assert alpha() == "- Alpha by A, shifted +2 semitones"
+    # Before anything is placed, the sources say it
+    doc["placements"] = []
+    assert alpha() == "- Alpha by A"
+    doc["sources"]["a"]["semitones"] = 2
+    assert alpha() == "- Alpha by A, shifted +2 semitones"
+
+
 def test_setup_4_renders_only_a_plan_that_passed(doc, tmp_path):
     path = tmp_path / "project.json"
     p = save(path, doc, setup=4)

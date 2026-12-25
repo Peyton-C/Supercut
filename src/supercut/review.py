@@ -404,12 +404,46 @@ TONE_NOTES = {
 }
 
 
+def _bars(parts) -> str:
+    """The bars some parts cover, those that touch or overlap run together: `bars 9–16, 34`."""
+    spans: list[list[float]] = []
+    for p in sorted(parts, key=lambda p: p.at):
+        if spans and p.at <= spans[-1][1] + 1e-6:
+            spans[-1][1] = max(spans[-1][1], p.end)
+        else:
+            spans.append([p.at, p.end])
+    one = len(spans) == 1 and abs(spans[0][1] - spans[0][0] - 1) < 1e-6 and float(spans[0][0]).is_integer()
+    return ("bar " if one else "bars ") + ", ".join(roadmap_._bar_span(a, b - a) for a, b in spans)
+
+
+def _shifted(project: Project, song: str) -> str:
+    """What of a song plays pitch-shifted, and where, read from what is placed.
+
+    A shifted copy made with `like` may play one stem for one bar. Supercut x Apple shifts
+    Apple's bass at bar 34 alone, and when the prompt called the whole song shifted, the
+    listeners of v1 and v2 both judged a vocal shift that was not there."""
+    parts = [p for p in project.parts if project.song_of(p) == song]
+    # A plan may be reviewed before anything is placed, when the sources are all there is to go on
+    shifts = ({project.sources[p.source].semitones for p in parts}
+              or {s.semitones for s in project.sources.values() if s.song == song})
+    if len(shifts) == 1:
+        shift = shifts.pop()
+        return f"shifted {shift:+g} semitones" if shift else ""
+    by_stem: dict[str, dict[float, list]] = {}
+    for p in parts:
+        by_stem.setdefault(p.stem, {}).setdefault(project.sources[p.source].semitones, []).append(p)
+    notes = [f"{stem} {shift:+g} semitones" + (f" at {_bars(played)}" if len(by_shift) > 1 else "")
+             for stem, by_shift in by_stem.items() for shift, played in sorted(by_shift.items()) if shift]
+    if not notes:
+        return ""
+    return "shifted only in part: " + "; ".join(notes) + ("; the rest is not shifted" if 0 in shifts else "")
+
+
 def _what(project: Project) -> str:
     lines = []
     for song in project.songs.values():
-        sources = [s for s in project.sources.values() if s.song == song.id]
-        shift = {s.semitones for s in sources if s.semitones}
-        note = f", shifted {', '.join(f'{x:+g}' for x in sorted(shift))} semitones" if shift else ""
+        shifted = _shifted(project, song.id)
+        note = f", {shifted}" if shifted else ""
         cameo = " (a cameo)" if song.cameo else ""
         lines.append(f"- {song.title}{f' by {song.artist}' if song.artist else ''}{cameo}{note}")
     if project.patterns:
