@@ -18,10 +18,13 @@ from pcmusic.grid import Grid
 from pcmusic.midi import Note
 
 from . import lint as lint_
-from .project import Instrument, Pattern, Placement, Project, Source
+from .project import Instrument, Pattern, Placement, Project, Source, save
 
 CACHE = os.path.join("cache", "stretch")
 RENDERS = "renders"
+# The project as it was when a render was made, kept beside the audio so a later review can
+# find where a bar of it has moved to
+RENDERED_FROM = "rendered_from.json"
 # A shot is shifted and filtered with this many seconds of its stem either side, so
 # neither rings against the cut
 SHOT_MARGIN = 0.25
@@ -430,6 +433,7 @@ def render(project: Project, name: str, *, start: float | None = None, end: floa
     elif os.path.exists(master_path):
         # Never leave a stale master.wav from an earlier mastered render under the same name
         os.remove(master_path)
+    save(os.path.join(folder, RENDERED_FROM), project.raw)
     with open(os.path.join(folder, "render.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     return Render(folder, stems, premaster, mastered, report)

@@ -131,7 +131,7 @@ TOOLS = [
            "against": {"type": "string", "description": "An earlier render; adds A/B clips at each flag accepted in its listen review"},
            "spots": {"type": "array", "items": {"type": "number"}, "description": "Bars to clip, with the raw source stems under each"},
            "instrumental": {"type": "boolean", "description": "Add chunks of the instrumental alone"},
-           "fixes_only": {"type": "boolean", "description": "Leave out the whole master, for a pass over the fixes and spots"}},
+           "fixes_only": {"type": "boolean", "description": "Leave out the whole master, for a quick pass over the fixes and spots. It cannot approve a render: the one you ship needs a listen review of the whole"}},
           ("project", "target", "kind")),
     _tool("record_review",
           "Store a reviewer's reply. Its flags are numbered F1, F2 and so on, each placed in bars and time.",
@@ -179,10 +179,17 @@ STEPS = {
 
 
 def _make_mashup(args: dict) -> str:
-    path = args["project"]
-    try:
-        setup = review_.setup(project_.load(path))
-    except (project_.ProjectError, OSError):
+    path = os.path.expanduser(args["project"])
+    if os.path.exists(path):
+        # Read past any problem in the rest of the file: a typo in a placement must not turn a
+        # `full` project's steps into those of `listen`, which skip the plan's review
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except ValueError as e:
+            raise ValueError(f"{path} is not JSON ({e}); fix it first, since it holds the setup") from None
+        setup = project_.normalize_setup(doc.get("setup", "listen") if isinstance(doc, dict) else "listen")
+    else:
         setup = project_.normalize_setup(args.get("setup", "listen"), parse_str=True)
     reviews = review_.SETUPS.get(setup, ())
     steps = [STEPS["plan"]]

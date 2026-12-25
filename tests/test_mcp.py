@@ -78,6 +78,16 @@ def test_the_steps_follow_the_setup(doc, tmp_path):
     assert talk({"method": "prompts/get", "params": {"name": "make_mashup"}})[0]["error"]["message"] == "make_mashup needs project"
 
 
+def test_a_problem_elsewhere_in_the_file_does_not_change_the_setup(doc, tmp_path):
+    path = tmp_path / "project.json"
+    doc["placements"][0]["source"] = "typo"
+    path.write_text(json.dumps({**doc, "setup": "full"}), encoding="utf-8")
+    ask = {"method": "prompts/get", "params": {"name": "make_mashup", "arguments": {"project": str(path)}}}
+    assert "setup full" in talk(ask)[0]["result"]["messages"][0]["content"]["text"]
+    path.write_text("{", encoding="utf-8")
+    assert "not JSON" in talk(ask)[0]["error"]["message"]
+
+
 def test_a_plan_review_through_the_tools(doc, tmp_path):
     path = str(tmp_path / "project.json")
     project.save(path, {**doc, "setup": 5})

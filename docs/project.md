@@ -121,4 +121,4 @@ Lint reads a pattern as a part of the song and role its instrument was cut from.
 A window is a gain on buses between two mashup bars, to duck or gate them: `{"buses": ["Bass"], "start": 22.22, "end": 22.98, "gain_db": -60, "ramp_ms": 12}`. A window changes what was placed before it, so mark a hit that must play through it `after_windows`.
 
 ## Renders
-`supercut render project.json v1` writes `renders/v1/`: `premaster.wav`, the four stems that sum to it, `master.wav` at 24 bits, and `render.json` with the length, lint's findings and the master's loudness. Pass `--start` and `--end` to audition a range of bars, which is not mastered unless asked.
+`supercut render project.json v1` writes `renders/v1/`: `premaster.wav`, the four stems that sum to it, `master.wav` at 24 bits, `render.json` with the length, lint's findings and the master's loudness, and `rendered_from.json`, the project as it was, which a later review uses to find where a part has moved. Edit `project.json`, never that copy. Pass `--start` and `--end` to audition a range of bars, which is not mastered unless asked.

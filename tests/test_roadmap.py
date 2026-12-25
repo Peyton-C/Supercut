@@ -10,6 +10,7 @@ def test_rows_carry_owners_and_times(doc):
 
 def test_markdown_shows_answered_breaks(doc):
     doc["sections"][1]["vocal"] = "a"
+    doc["placements"][2].update({"at": 33, "from": 33, "bars": 16})
     doc["sections"][0]["why"] = "the reveal lands on the first drop"
     p = project.parse(doc)
     text = roadmap.markdown(p, lint.lint(p))
@@ -17,6 +18,27 @@ def test_markdown_shows_answered_breaks(doc):
     assert "fakeout: the reveal lands on the first drop" in text
     # section.why already answered fakeout, so it must not be duplicated in the cell
     assert text.count("the reveal lands on the first drop") == 1
+
+
+def test_what_no_column_names_is_listed(doc):
+    assert "Also playing" not in roadmap.markdown(project.parse(doc))
+    doc["sections"][0]["vocal"] = "b"
+    doc["placements"] += [
+        {"bus": "Backing", "source": "a", "stem": "Vocals", "at": 9, "from": 1, "bars": 4},
+        {"bus": "Other", "source": "b", "stem": "Bell", "at": 32.75, "from": 1, "bars": 8.25},
+        {"bus": "Vocal Throws", "source": "a", "stem": "Vocals", "at": 65, "from": 1, "bars": 4},
+    ]
+    p = project.parse(doc)
+    text = roadmap.markdown(p)
+    lines = {l.split(" | ")[0]: l for l in text.splitlines()}
+    assert "| Beta (planned, not playing) | Alpha | none |" in lines["| Intro"]
+    # The bell's pickup is too short to list under the verse
+    assert "| Beta | Alpha | Vocals (backing) from Alpha |" in lines["| Verse 1"]
+    assert "| Beta | Alpha | Bell from Beta |" in lines["| Chorus 1"]
+    assert "| Alpha | Beta | none |" in lines["| Outro"]
+    assert len({l.count("|") for l in lines.values() if l.startswith("|")}) == 1
+    plan = roadmap.markdown(p, plan=True)
+    assert "Also playing" not in plan and "not playing" not in plan
 
 
 def test_sub_bar_section_formats_forward(doc):

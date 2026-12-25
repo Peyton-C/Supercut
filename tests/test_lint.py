@@ -1,4 +1,4 @@
-from supercut import lint, project
+from supercut import lint, project, roadmap
 
 
 def rules(doc, level=None, open_only=True):
@@ -68,7 +68,42 @@ def test_ping_pong_vocals_warn(doc):
 
 def test_a_long_fakeout_warns(doc):
     doc["sections"][1]["vocal"] = "a"
+    doc["placements"][2].update({"at": 33, "from": 33, "bars": 16})
     assert "fakeout" in rules(doc)
+    # Not alone once the other song's drums come in under it, whatever the sections say
+    doc["placements"].append({"bus": "Drums", "source": "b", "stem": "Drums", "at": 9, "from": 1, "bars": 24})
+    assert "fakeout" not in rules(doc)
+
+
+def test_a_section_naming_a_song_that_does_not_play_warns(doc):
+    assert "absent" not in rules(doc)
+    vocal = doc["placements"].pop()
+    found = [f for f in lint.lint(project.parse(doc)) if f.rule == "absent"]
+    assert [f.section for f in found] == ["Verse 2", "Outro"] and "a as its vocal" in found[0].message
+    # Backing is still the song singing
+    doc["placements"].append({**vocal, "bus": "Backing"})
+    assert "absent" not in rules(doc)
+    # A plan has nothing placed to hold it to
+    doc["placements"] = []
+    assert "absent" not in rules(doc)
+
+
+def test_drums_in_a_section_with_no_instrumental_warn(doc):
+    doc["sections"][0]["instrumental"] = None
+    found = [f for f in lint.lint(project.parse(doc)) if f.rule == "owner" and f.section == "Intro"]
+    assert any("groove from a" in f.message and "declares no instrumental" in f.message for f in found)
+
+
+def test_a_block_is_filed_under_the_section_that_answers_it(doc):
+    doc["sections"][2:3] = [
+        {"name": "S1", "start": 33, "bars": 4, "vocal": "a", "instrumental": "a"},
+        {"name": "S2", "start": 37, "bars": 4, "vocal": "a", "instrumental": "a", "why": "S2's reason"},
+        {"name": "S3", "start": 41, "bars": 8, "vocal": "b", "instrumental": "a"},
+    ]
+    p = project.parse(doc)
+    breaks = {r["section"]: r["breaks"] for r in roadmap.rows(p, lint.lint(p))}
+    assert not any("S2's reason" in b for b in breaks["S1"])
+    assert "short-block: S2's reason" in breaks["S2"]
 
 
 def test_sections_must_not_leave_gaps(doc):
@@ -113,7 +148,8 @@ def test_one_hit_cut_from_several_stems_is_one_event(doc):
 
 def test_answered_warnings_stay_in_the_report(doc):
     doc["sections"][1]["vocal"] = "a"
-    doc["placements"][2].update(source="a", bars=24)
+    doc["sections"][2]["vocal"] = "a"
+    doc["placements"][2]["source"] = "a"
     doc["sections"][0]["why"] = "the reveal lands on the first drop"
     report = lint.report(lint.lint(project.parse(doc)))
     assert report["warnings"] == []

@@ -20,7 +20,7 @@ import os
 from pcmusic import analysis, audio
 from pcmusic.grid import Grid
 
-from .project import THROW_BUSES, Pattern, Placement, Project, Section, Source
+from .project import THROW_BUSES, Pattern, Placement, Project, Section, Source, clock
 
 _DURATION_CACHE: dict[tuple[str, int, int], float | None] = {}
 
@@ -43,6 +43,9 @@ DEFAULTS = {
 CLASH_ROLES = {"low-end": "two songs' low end at once", "vocal": "two lead vocals at once",
                "hook": "two songs' lead instruments/hooks at once"}
 LAYER_ROLES = ("groove", "hook", "pad")
+# What makes a song the one playing a section's vocal or its instrumental. `fx` counts for an
+# instrumental, since it is the role a source's whole Mix has
+OWNER_ROLES = {"vocal": ("vocal",), "instrumental": ("groove", "low-end", "hook", "pad", "fx")}
 
 
 @dataclass
@@ -223,17 +226,33 @@ def _sections_overlapping(project: Project, p: Part, min_overlap: float) -> list
     return out
 
 
+def _covered(lo: float, hi: float, spans) -> float:
+    """How many of the bars [lo, hi) the spans cover between them, each counted once."""
+    total, reached = 0.0, lo
+    for a, b in sorted(spans):
+        a, b = max(a, reached), min(b, hi)
+        if b > a:
+            total += b - a
+            reached = b
+    return total
+
+
 def _uncovered_bars(project: Project, p: Part) -> float:
     """Total bars of `p` that fall outside every declared section."""
-    covered = []
-    for section in sorted(project.sections, key=lambda x: x.start):
-        lo, hi = max(p.at, section.start), min(p.end, section.end)
-        if hi > lo:
-            if covered and lo <= covered[-1][1]:
-                covered[-1] = (covered[-1][0], max(covered[-1][1], hi))
-            else:
-                covered.append((lo, hi))
-    return (p.end - p.at) - sum(hi - lo for lo, hi in covered)
+    return (p.end - p.at) - _covered(p.at, p.end, [(s.start, s.end) for s in project.sections])
+
+
+def silent_owner(project: Project, section: Section, key: str) -> bool:
+    """Whether a section names a song for its `vocal` or `instrumental` that does not play it.
+
+    Backing vocals count as playing. Always false before anything is placed, when the
+    sections are the plan and there is nothing yet to hold them to."""
+    owner = getattr(section, key)
+    if owner is None or not project.parts:
+        return False
+    spans = [(p.at, p.end) for p in _sounding(project)
+             if project.song_of(p) == owner and project.role_of(p) in OWNER_ROLES[key]]
+    return _covered(section.start, section.end, spans) <= min(_settings(project)["overlap_bars"], section.bars / 2)
 
 
 def _clashes(project: Project, s: dict, out: list[Finding]) -> None:
@@ -297,17 +316,30 @@ def _owners(project: Project, s: dict, out: list[Finding]) -> None:
             continue
         if role == "vocal" and project.target_bus(p.bus) == "Backing":
             continue
-        if role not in ("vocal", "low-end"):
+        if role not in ("vocal", "low-end", *LAYER_ROLES):
             continue
         for section, lo, hi in _sections_overlapping(project, p, min_overlap):
             owner = section.vocal if role == "vocal" else section.instrumental
-            if owner == song:
+            # Over a named instrumental, a groove, hook or pad from the other song is a layer
+            if owner == song or (role in LAYER_ROLES and owner is not None):
                 continue
             owner_desc = f"{owner} owns" if owner is not None else f"declares no {'vocal' if role == 'vocal' else 'instrumental'}"
             out.append(Finding("owner", "warning",
                                f"{role} from {song} in {section.name}, which {owner_desc}; one song owns a section "
                                f"at a time to prevent hyperactive switching and keep the roadmap accurate, or give a why",
                                lo, hi, (p,), section.name, _why(p, section)))
+
+
+    # The roadmap is what reviewers are told is playing. Paris x No Comma named an instrumental
+    # over four bars of dead silence, and a structure reviewer has nothing else to go by
+    for section in project.sections:
+        for key in OWNER_ROLES:
+            if silent_owner(project, section, key):
+                owner = getattr(section, key)
+                out.append(Finding("absent", "warning",
+                                   f"{section.name} names {owner} as its {key}, and {owner} does not play it there; "
+                                   f"correct the roadmap so reviewers know what is playing, or give a why",
+                                   section.start, section.end, section=section.name, why=section.why))
 
 
 def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
@@ -335,12 +367,14 @@ def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
                 bars = block[-1].end - block[0].start
                 first, last = block[0] is sections[0], block[-1] is sections[-1]
                 if bars < s["block_bars"] and not first and not last:
+                    # Filed under the section whose why answers it, so no row shows another's reason
+                    held = next((x for x in block if x.why), block[0])
                     out.append(Finding("short-block", "warning",
                                        f"{getattr(block[0], key)} holds the {key} for {bars:g} bars "
                                        f"({', '.join(x.name for x in block)}); commit to {s['block_bars']:g} bars to "
                                        f"prevent hyperactive switching that resets momentum before a section pays off, "
                                        f"or give a why",
-                                       block[0].start, block[-1].end, section=block[0].name, why=_why(*block)))
+                                       block[0].start, block[-1].end, section=held.name, why=held.why))
             block = [section] if section else []
 
     # A fake-out: one song played straight from the top before the mashup shows itself
@@ -352,13 +386,19 @@ def _roadmap(project: Project, s: dict, out: list[Finding]) -> None:
         song = inst
         straight.append(section)
     if straight and straight[-1] is not sections[-1]:
-        bars = straight[-1].end - straight[0].start
+        # The other song may show itself under the intro before a section names it
+        shown = [max(p.at, straight[0].start) for p in _sounding(project)
+                 if project.song_of(p) != song and not project.songs[project.song_of(p)].cameo
+                 and min(p.end, straight[-1].end) - max(p.at, straight[0].start) > s["overlap_bars"]]
+        alone = min([straight[-1].end, *shown])
+        bars = alone - straight[0].start
         if bars > s["fakeout_bars"]:
+            held = next((x for x in straight if x.why and x.start < alone), straight[0])
             out.append(Finding("fakeout", "warning",
                                f"{song} plays alone for {bars:g} bars before the mashup starts (over "
                                f"{s['fakeout_bars']:g}); reveal the mashup earlier so the intro does not stall, "
                                f"or give a why",
-                               straight[0].start, straight[-1].end, section=straight[0].name, why=_why(*straight)))
+                               straight[0].start, alone, section=held.name, why=held.why))
 
 
 def _songs(project: Project, s: dict, out: list[Finding]) -> None:
@@ -399,7 +439,7 @@ def _shape(project: Project, s: dict, out: list[Finding]) -> None:
         reason = ("compressing too short crowds ideas together" if seconds < lo
                   else "running long can drag past the material")
         out.append(Finding("runtime", "warning",
-                           f"runs {int(seconds // 60)}:{seconds % 60:04.1f}, outside "
+                           f"runs {clock(seconds)}, outside "
                            f"{int(lo // 60)}:{int(lo % 60):02d}–{int(hi // 60)}:{int(hi % 60):02d}{basis}; "
                            f"{reason}, or answer with lint.runtime_why", 1, end,
                            why=project.lint.get("runtime_why")))

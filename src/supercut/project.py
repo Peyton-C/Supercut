@@ -86,6 +86,12 @@ def safe_filename(text: str) -> str:
     return cleaned
 
 
+def clock(seconds: float) -> str:
+    """Seconds as `1:23.0`, rounded before it is split, so 119.96 is 2:00.0 and never 1:60.0."""
+    tenths = round(max(0.0, seconds) * 10)
+    return f"{tenths // 600}:{tenths % 600 / 10:04.1f}"
+
+
 class ProjectError(ValueError):
     """A project file that cannot be used, with every problem found."""
 

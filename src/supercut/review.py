@@ -29,8 +29,9 @@ from pcmusic.grid import Grid
 
 from . import lint as lint_
 from . import roadmap as roadmap_
-from .project import THROW_BUSES, Project, normalize_setup, safe_filename, save
-from .render import RENDERS, arrangement, check_name, load_source, _Files
+from .project import THROW_BUSES, Placement, Project, ProjectError, clock, normalize_setup, safe_filename, save
+from .project import load as load_project
+from .render import RENDERED_FROM, RENDERS, arrangement, check_name, load_source, _Files
 
 REVIEWS = "reviews"
 PLAN = "plan"
@@ -99,49 +100,53 @@ def bar_at(project: Project, seconds: float) -> float:
     return round(float(grid.beat_at(seconds)) / grid.beats_per_bar + 1, 2)
 
 
-def clock(seconds: float) -> str:
-    seconds = max(0.0, seconds)
-    return f"{int(seconds // 60)}:{seconds % 60:04.1f}"
-
-
 def parse_clock(text) -> float | None:
-    """Parse a timestamp like `1:23.0` (or the start of a range like `1:23–1:28`) into seconds, or None."""
+    """Parse a timestamp like `1:23.0` (or the start of a range like `1:23–1:28`) into seconds, or None.
+
+    A bare number is seconds only when nothing but a unit is with it: `Chorus 1 (1:23)` is at
+    1:23, not at 1 second, and `bar 40` is no time at all."""
     if text is None or isinstance(text, bool):
         return None
     if isinstance(text, (int, float)):
         return float(text)
     raw = str(text).strip()
-    if not raw:
-        return None
-    match = re.search(r"\d+(?::\d+)*(?:\.\d+)?", raw)
-    if not match:
-        return None
-    parts = [float(p) for p in match.group(0).split(":")]
-    total = 0.0
-    for p in parts:
-        total = total * 60 + p
-    return total
+    match = re.search(r"\d+(?::\d+)+(?:\.\d+)?", raw)
+    if match:
+        total = 0.0
+        for part in match.group(0).split(":"):
+            total = total * 60 + float(part)
+        return total
+    match = (re.match(r"(\d+(?:\.\d+)?)\s*(?:[-–—]\s*\d+(?:\.\d+)?\s*)?$", raw)
+             or re.search(r"(\d+(?:\.\d+)?)\s*(?:[-–—]\s*\d+(?:\.\d+)?\s*)?(?:s|secs?|seconds?)\b", raw))
+    return float(match.group(1)) if match else None
+
+
+def _named_bar(text: str) -> float | None:
+    """The first bar a phrase names: 40 from `Chorus 1, bars 40-48`."""
+    match = re.search(r"\bbars?\s*(\d+(?:\.\d+)?)", text, re.I)
+    return float(match.group(1)) if match else None
 
 
 def _parse_bar(flag: dict, project: Project) -> float | None:
-    if "bars" in flag and flag["bars"] is not None:
-        raw = flag["bars"]
-        if isinstance(raw, list) and raw:
-            try:
-                return float(raw[0])
-            except (TypeError, ValueError):
-                pass
-        elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
-            return float(raw)
-        elif isinstance(raw, str):
-            match = re.search(r"\d+(?:\.\d+)?", raw)
-            if match:
-                return float(match.group(0))
-    if "time" in flag and flag["time"] is not None:
-        seconds = parse_clock(flag["time"])
-        if seconds is not None:
-            return bar_at(project, seconds)
-    return None
+    raw = flag.get("bars")
+    if isinstance(raw, list) and raw:
+        try:
+            return float(raw[0])
+        except (TypeError, ValueError):
+            pass
+    elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    elif isinstance(raw, str):
+        named = _named_bar(raw)
+        if named is not None:
+            return named
+        match = re.search(r"\d+(?:\.\d+)?", raw)
+        if match:
+            return float(match.group(0))
+    seconds = parse_clock(flag.get("time"))
+    if seconds is not None:
+        return bar_at(project, seconds)
+    return _named_bar(str(flag["time"])) if flag.get("time") is not None else None
 
 
 # ---------------------------------------------------------------- measure
@@ -163,6 +168,71 @@ def _render_report(project: Project, render: str) -> tuple[str, dict]:
 
 def _render_folder(project: Project, render: str) -> str:
     return _render_report(project, render)[0]
+
+
+def _as_rendered(project: Project, render: str) -> Project | None:
+    """The project as it was when a render was made, or None for one from before Supercut kept it."""
+    path = project.resolve(os.path.join(RENDERS, render, RENDERED_FROM))
+    try:
+        return load_project(path)
+    except (OSError, ProjectError):
+        return None
+
+
+def _spans(project: Project) -> list[tuple]:
+    """Every stretch that sounds, each repeat its own: what plays, from which mashup bar to
+    which, and how far its source's bars are from the mashup's."""
+    out = []
+    for p in project.parts:
+        if project.target_bus(p.bus) in THROW_BUSES:
+            continue
+        what = (p.source, p.stem) if isinstance(p, Placement) else ("pattern", p.instrument)
+        start = p.start if isinstance(p, Placement) else 0.0
+        for r in range(p.repeat):
+            at = p.at + r * p.bars
+            out.append((what, at, at + p.bars, start - at))
+    return out
+
+
+def moved_to(old: Project, new: Project, bar: float) -> float | None:
+    """The bar of `new` that plays what `bar` of `old` played, or None when it was cut.
+
+    v3 of Paris x No Comma (astra-neon-lth) lost a bar early on and gained three later, so clips cut at the same bar set five of six fixes against other music. The move is
+    the one that lines up most of what sounded around the bar. A loop lines up at any of its
+    repeats, so a tie goes to how far the bar's own section moved."""
+    seen: dict[str, int] = {}
+    sections: dict[tuple[str, int], tuple] = {}
+    for s in sorted(new.sections, key=lambda s: s.start):
+        seen[s.name] = seen.get(s.name, 0) + 1
+        sections[(s.name, seen[s.name])] = (s.start, s.end)
+    seen, from_start, from_end = {}, None, None
+    for s in sorted(old.sections, key=lambda s: s.start):
+        seen[s.name] = seen.get(s.name, 0) + 1
+        if s.start <= bar < s.end and (now := sections.get((s.name, seen[s.name]))):
+            # Past the middle of a section that changed length, its end is the nearer landmark
+            from_start, from_end = now[0] - s.start, now[1] - s.end
+            if bar - s.start > s.end - bar:
+                from_start, from_end = from_end, from_start
+    lo, hi = bar - SPOT_BARS, bar + SPOT_BARS
+    before = [x for x in _spans(old) if x[1] < hi and x[2] > lo]
+    after = _spans(new)
+    moves = {round(was[3] - now[3], 6) for was in before for now in after if was[0] == now[0]}
+    moves |= {m for m in (from_start, from_end) if m is not None}
+
+    def lined_up(move: float) -> float:
+        total = 0.0
+        for what, a, b, offset in before:
+            for other, c, d, now in after:
+                if other == what and abs(offset - now - move) < 1e-3:
+                    total += max(0.0, min(b, hi, d - move) - max(a, lo, c - move))
+        return round(total, 3)
+
+    expected = from_start if from_start is not None else 0.0
+    best = max(moves, key=lambda m: (lined_up(m), m == from_start, m == from_end, -abs(m - expected)), default=None)
+    if best is None or (from_start is None and not lined_up(best)):
+        return None
+    now = round(bar + best, 2)
+    return now if 0 <= now < new.end_bar() else None
 
 
 def joins(project: Project) -> list[int]:
@@ -327,7 +397,7 @@ def references(project: Project, bar: float, out_dir: str) -> list[str]:
 
 # ---------------------------------------------------------------- prompts
 
-LISTEN_PROMPT = """You are an honest, expert audio engineer and mashup critic. Listen to the whole of this mashup and say how it sounds and flows. Change no files.
+LISTEN_PROMPT = """You are an honest, expert audio engineer and mashup critic. {task} Change no files.
 
 # What is playing
 {what}
@@ -336,9 +406,7 @@ The roadmap below says which song every part comes from. Take it as given: do no
 
 {roadmap}
 # What to listen to
-The master, in consecutive chunks. Read every audio file listed below with your file-reading tool, in order, and listen to each one before you judge it. Give times as full-song times.
-
-{chunks}
+{listen}
 {extras}
 # Measured spots
 These were measured, not heard. Listen to each and say whether it is a problem.
@@ -348,11 +416,7 @@ These were measured, not heard. Listen to each and say whether it is a problem.
 Loudness: {loud}.
 
 # What to cover
-1. Timing and transitions: grid lock, groove pocket, every join between sections. Dead gaps, clipped syllables, stray pickups.
-2. Pitch and vocal quality: pitch or formant artifacts, separation bleed, harmonic clashes between the vocal and the instrumental.
-3. Mix: vocal against instrumental, midrange congestion in the choruses, low-end collisions, sibilance, the dynamics across sections.
-4. Pacing and focus: whether ideas get room to pay off, switching too often, competing leads, sections that drag.
-{tone}
+{cover}
 Do not invent flaws, and do not hold back on real ones.
 
 # How to answer
@@ -364,6 +428,28 @@ Write your critique, then end with one JSON block, the problems worth fixing, mo
 ```
 """
 
+WHOLE_TASK = "Listen to the whole of this mashup and say how it sounds and flows."
+WHOLE_LISTEN = """The master, in consecutive chunks. Read every audio file listed below with your file-reading tool, in order, and listen to each one before you judge it. Give times as full-song times.
+
+{chunks}"""
+WHOLE_COVER = """1. Timing and transitions: grid lock, groove pocket, every join between sections. Dead gaps, clipped syllables, stray pickups.
+2. Pitch and vocal quality: pitch or formant artifacts, separation bleed, harmonic clashes between the vocal and the instrumental.
+3. Mix: vocal against instrumental, midrange congestion in the choruses, low-end collisions, sibilance, the dynamics across sections.
+4. Pacing and focus: whether ideas get room to pay off, switching too often, competing leads, sections that drag.
+{tone}"""
+
+# A pass over the fixes hears a few bars at a time. Asked to judge pacing or a bookend joke
+# from those, a listener would have to make it up
+CLIPS_TASK = "You have clips of this mashup, not the whole of it: what was changed, and spots worth a check. Say how each sounds."
+CLIPS_LISTEN = ("Read every audio file listed below with your file-reading tool, and listen to each one before you judge it. "
+                "Give times as full-song times, from the time given with each clip.")
+CLIPS_COVER = """1. Timing and transitions: grid lock, groove pocket, any join in the clip. Dead gaps, clipped syllables, stray pickups.
+2. Pitch and vocal quality: pitch or formant artifacts, separation bleed, harmonic clashes between the vocal and the instrumental.
+3. Mix: vocal against instrumental, midrange congestion, low-end collisions, sibilance.
+
+Judge only what the clips hold. Pacing and the shape of the whole are for a review of the whole master.
+"""
+
 STRUCTURE_PROMPT = """You review the structure of a mashup{when}. You cannot hear it, and you do not need to: judge it from the data below. Change no files.
 
 # What is playing
@@ -372,7 +458,7 @@ STRUCTURE_PROMPT = """You review the structure of a mashup{when}. You cannot hea
 {roadmap}
 {energy}
 # Lint
-Supercut's craft rules found this. Answered warnings are deliberate rule breaks, each with its reason.
+Supercut's craft rules found this. Answered warnings are deliberate rule breaks, each with its reason. A finding's bars are the one it starts on and the one it stops before.
 
 ```json
 {lint}
@@ -439,9 +525,26 @@ def _shifted(project: Project, song: str) -> str:
     return "shifted only in part: " + "; ".join(notes) + ("; the rest is not shifted" if 0 in shifts else "")
 
 
-def _what(project: Project) -> str:
+def _tempo(project: Project) -> str:
+    """The mashup's tempo, with every change of it: a grid's `bpm` is only the first."""
+    grid, end = _grid(project), seconds_at(project, project.end_bar())
+    if grid.varies:
+        inside = [t for t, at in zip(grid.tempos, grid.times) if at < end]
+        lo, hi = min(inside), max(inside)
+        # Markers that follow a steady song still differ in the hundredths
+        return f"{grid.bpm:g} BPM" if hi - lo < 0.5 else f"{lo:.1f} to {hi:.1f} BPM, following the music"
+    changes = [f"{c['bpm']:g} from bar {bar_at(project, c['time']):g} ({clock(c['time'])})"
+               for c in grid.changes if c["time"] < end]
+    return f"{grid.bpm:g} BPM" + (f", then {', '.join(changes)}" if changes else "")
+
+
+def _what(project: Project, *, plan: bool = False) -> str:
     lines = []
+    placed = {project.song_of(p) for p in project.parts}
     for song in project.songs.values():
+        # A song left in the file but not used is not playing. In a plan none has been placed yet
+        if placed and song.id not in placed and not plan:
+            continue
         shifted = _shifted(project, song.id)
         note = f", {shifted}" if shifted else ""
         cameo = " (a cameo)" if song.cameo else ""
@@ -449,13 +552,12 @@ def _what(project: Project) -> str:
     if project.patterns:
         lines.append("\nSome parts are sampled: single sounds cut from a song and played as a new part. "
                      "The roadmap's Sampled column says which, and which song each was cut from.")
-    bpm = project.grid["bpm"]
-    lines.append(f"\nThe mashup runs at {bpm:g} BPM, {clock(seconds_at(project, project.end_bar()))} long.")
+    lines.append(f"\nThe mashup runs at {_tempo(project)}, {clock(seconds_at(project, project.end_bar()))} long.")
     return "\n".join(lines)
 
 
 def _clashes(findings) -> str:
-    rows = [f"- bars {f.start:g}–{f.end:g}: {f.message} (why: {f.why})" for f in findings
+    rows = [f"- bars {roadmap_._bar_span(f.start, f.end - f.start)}: {f.message} (why: {f.why})" for f in findings
             if f.rule.endswith("-clash") and f.why]
     return "\nThe deliberate clashes:\n" + "\n".join(rows) + "\n" if rows else ""
 
@@ -472,8 +574,16 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
     findings = lint_.lint(project)
     if lint_.blocking(findings):
         raise ReviewError("lint has errors; fix them before a review")
+    if target != PLAN and _render_report(project, target)[1].get("project_sha256") != project.digest():
+        # The prompt is written from the project and the clips are cut from the render, so a reviewer
+        # would be told of an arrangement other than the one it hears
+        raise ReviewError(f"the project file has changed since {target!r} was rendered; render it again, then review that")
+    if kind == "listen" and fixes_only:
+        done = status(project, target, kind)
+        if done.recorded and not done.stale and not done.partial:
+            raise ReviewError(f"{target!r} has a listen review of the whole master, which a review of clips would replace")
     os.makedirs(out, exist_ok=True)
-    roadmap = roadmap_.markdown(project, findings)
+    roadmap = roadmap_.markdown(project, findings, plan=target == PLAN)
     tone = TONE_NOTES[project.tone]
     if project.tone == "collision":
         tone += _clashes(findings)
@@ -492,8 +602,9 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
                       + "\n".join("| " + r["section"] + " | " + " | ".join(f"{r[s]:g}" if r[s] is not None else ""
                                                                            for s in stems) + " |" for r in rows) + "\n")
         text = STRUCTURE_PROMPT.format(
-            when=" before any of it is rendered" if target == PLAN else "", what=_what(project), roadmap=roadmap,
-            energy=energy, lint=json.dumps(lint_.report(findings), indent=1, ensure_ascii=False), tone=tone)
+            when=" before any of it is rendered" if target == PLAN else "", what=_what(project, plan=target == PLAN),
+            roadmap=roadmap, energy=energy,
+            lint=json.dumps(lint_.report(findings), indent=1, ensure_ascii=False), tone=tone)
         _write(os.path.join(out, "prompt.md"), text)
         info["prompt"] = os.path.join(out, "prompt.md")
         _write(os.path.join(out, "packet.json"), json.dumps(info, indent=2, ensure_ascii=False))
@@ -539,7 +650,13 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
     # A/B pairs at each spot the last review flagged and the maker accepted
     accepted_bars: set[float] = set()
     if against and old is not None:
-        old_master = os.path.join(_render_folder(project, against), "master.wav")
+        old_path, old_report = _render_report(project, against)
+        if old.get("project_sha256") not in (None, old_report.get("project_sha256")):
+            raise ReviewError(f"{against!r} was rendered again after its listen review, so its flags are not of the audio there now")
+        old_master = os.path.join(old_path, "master.wav")
+        before = _as_rendered(project, against)
+        # Without its project, a render of the same length is taken to have the same bars
+        unsure = before is None and old_report.get("seconds") != render_report.get("seconds")
         os.makedirs(os.path.join(out, "ab"), exist_ok=True)
         pairs, fix_lines = [], []
         for flag in old["flags"]:
@@ -549,16 +666,24 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
                 pairs.append({"flag": flag["id"], "issue": flag["issue"], "a": None, "b": None})
                 fix_lines.append(f"- {flag['id']} (whole mashup): {flag['issue']}")
                 continue
-            bar = float(flag["bar"])
+            was = float(flag["bar"])
+            bar = was if before is None else moved_to(before, project, was)
+            a = _clip(before or project, old_master, os.path.join(out, "ab", f"{flag['id']} bar {was:g} A ({against}).m4a"), was)
+            if bar is None:
+                pairs.append({"flag": flag["id"], "issue": flag["issue"], "a": a, "b": None})
+                fix_lines.append(f"- {flag['id']}, {flag['issue']}: A `{a}`. This part was cut, so there is no B")
+                continue
             accepted_bars.add(bar)
-            a = _clip(project, old_master, os.path.join(out, "ab", f"{flag['id']} bar {bar:g} A ({against}).m4a"), bar)
             b = _clip(project, master, os.path.join(out, "ab", f"{flag['id']} bar {bar:g} B ({target}).m4a"), bar)
             pairs.append({"flag": flag["id"], "issue": flag["issue"], "a": a, "b": b})
-            fix_lines.append(f"- {flag['id']}, {flag['issue']}: A `{a}`, B `{b}`")
-            found.append({"bar": bar, "time": flag["time"], "why": f"fixed since {against}: {flag['issue']}"})
+            time = clock(seconds_at(project, bar))
+            fix_lines.append(f"- {flag['id']} at {time}, {flag['issue']}: A `{a}`, B `{b}`")
+            found.append({"bar": bar, "time": time, "why": f"changed since {against} to fix this: {flag['issue']}"})
         if fix_lines:
-            extras.append(f"Fixes since {against}. A is {against}, B is this render. Say whether each is fixed and nothing new broke:\n\n"
-                          + "\n".join(fix_lines) + "\n")
+            note = (f" {against} is a different length and its bars may have moved, so where A and B are not the same "
+                    "part of the mashup, judge B alone." if unsure else "")
+            extras.append(f"Fixes since {against}. A is {against}, B is this render. Any time in a flag's own words is {against}'s. "
+                          f"Say whether each is fixed and nothing new broke.{note}\n\n" + "\n".join(fix_lines) + "\n")
         info["ab"] = pairs
 
     # Each spot as a clip of the master, and the raw source stems under it where asked.
@@ -580,18 +705,22 @@ def packet(project: Project, target: str, kind: str, *, against: str | None = No
             if refs:
                 line += "\n  The source stems as they are, before processing: " + ", ".join(f"`{r}`" for r in refs)
         spot_lines.append(line)
+    whole = bool(chunks)
+    if not whole and not spot_lines and not info.get("ab"):
+        raise ReviewError("nothing to hear: no fixes, spots or measured problems; review the whole master instead")
     if not spot_lines:
-        spot_lines = ["- None. Listen to the whole anyway."]
+        spot_lines = ["- None. Listen to the whole anyway." if whole else "- None."]
 
     loud = measured["loudness"]
     m = loud.get("master", loud)
     loud_text = (f"{m.get('integrated')} LUFS integrated, {m.get('range')} LU range, {m.get('true_peak')} dBTP true peak"
                  if isinstance(m, dict) else json.dumps(loud))
-    text = LISTEN_PROMPT.format(what=_what(project), roadmap=roadmap,
-                                chunks="\n".join(chunk_lines) or "None this time: this review is of the fixes alone.",
-                                extras="\n".join(extras), spots="\n".join(spot_lines), loud=loud_text, tone=tone)
+    text = LISTEN_PROMPT.format(task=WHOLE_TASK if whole else CLIPS_TASK, what=_what(project), roadmap=roadmap,
+                                listen=WHOLE_LISTEN.format(chunks="\n".join(chunk_lines)) if whole else CLIPS_LISTEN,
+                                extras="\n".join(extras), spots="\n".join(spot_lines), loud=loud_text,
+                                cover=WHOLE_COVER.format(tone=tone) if whole else CLIPS_COVER)
     _write(os.path.join(out, "prompt.md"), text)
-    info.update({"prompt": os.path.join(out, "prompt.md"), "chunks": chunks, "spots": found,
+    info.update({"prompt": os.path.join(out, "prompt.md"), "chunks": chunks, "spots": found, "partial": not whole,
                  "measured": {k: v for k, v in measured.items() if k != "energy"}})
     _write(os.path.join(out, "packet.json"), json.dumps(info, indent=2, ensure_ascii=False))
     return info
@@ -637,19 +766,23 @@ def record(project: Project, target: str, kind: str, reply: str, reviewer: str) 
     with open(packet_path, encoding="utf-8") as f:
         pkt = json.load(f)
     found = parse_reply(reply)
+    # Times are of the audio that was heard, whatever has been edited since
+    heard = (_as_rendered(project, target) if target != PLAN else None) or project
     flags = []
     for i, f in enumerate(found["flags"], 1):
         if not isinstance(f, dict):
             raise ReviewError(f"flag #{i} must be an object")
-        bar = _parse_bar(f, project)
+        bar = _parse_bar(f, heard)
         flags.append({"id": f"F{i}", "bar": bar, "bars": f.get("bars"),
-                      "time": clock(seconds_at(project, bar)) if bar is not None else None,
+                      "time": clock(seconds_at(heard, bar)) if bar is not None else None,
                       "priority": f.get("priority"), "issue": f.get("issue", ""), "fix": f.get("fix"), "answer": None})
     # Stamp the digests from the packet that was actually reviewed, not whatever edits happened after
     review = {"target": target, "kind": kind, "reviewer": reviewer, "verdict": found.get("verdict"),
               "plan_sha256": pkt.get("plan_sha256", plan_digest(project)), "flags": flags, "reply": reply}
     if "project_sha256" in pkt:
         review["project_sha256"] = pkt["project_sha256"]
+    if pkt.get("partial"):
+        review["partial"] = True
     _store(project, review)
     return review
 
@@ -679,17 +812,20 @@ class Status:
     verdict: str | None = None
     had_flags: bool = False
     stale: bool = False
+    partial: bool = False   # a listen review of clips, which passes nothing: most of the render went unheard
 
     @property
     def passed(self) -> bool:
         unflagged_fail = self.verdict == "needs work" and not self.had_flags
-        return self.recorded and not self.stale and not self.open and not self.accepted and not unflagged_fail
+        return self.recorded and not self.stale and not self.partial and not self.open and not self.accepted and not unflagged_fail
 
     def to_dict(self) -> dict:
         out = {"kind": self.kind, "target": self.target, "recorded": self.recorded, "passed": self.passed,
                "open": [f["id"] for f in self.open], "accepted": [f["id"] for f in self.accepted]}
         if self.stale:
             out["stale"] = True
+        if self.partial:
+            out["fixes_only"] = True
         if self.verdict == "needs work" and not self.had_flags:
             out["verdict"] = self.verdict
         return out
@@ -717,7 +853,8 @@ def status(project: Project, target: str, kind: str) -> Status:
     flags = review["flags"]
     return Status(kind, target, True, [f for f in flags if not f.get("answer")],
                   [f for f in flags if (f.get("answer") or {}).get("decision") == "accept"],
-                  verdict=review.get("verdict"), had_flags=bool(flags), stale=stale)
+                  verdict=review.get("verdict"), had_flags=bool(flags), stale=stale,
+                  partial=bool(review.get("partial")))
 
 
 def plan_passed(project: Project) -> bool:
@@ -750,6 +887,8 @@ def verify(project: Project, render: str) -> list[Status]:
             problems.append(f"{s.kind}: {', '.join(f['id'] for f in s.open)} not answered")
         elif s.accepted:
             problems.append(f"{s.kind}: {', '.join(f['id'] for f in s.accepted)} accepted, so fixed in a new render")
+        elif s.partial:
+            problems.append(f"{s.kind}: heard only clips of {render!r}; review the whole master")
     if problems:
         raise ReviewError("; ".join(problems))
     return results

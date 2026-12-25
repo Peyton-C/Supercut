@@ -1,9 +1,10 @@
+import copy
 import json
 import os
 
 import pytest
 
-from supercut import project, render, review
+from supercut import lint, project, render, review
 from conftest import needs_ffmpeg
 
 REPLY = """The chorus lands well, but two things.
@@ -132,7 +133,7 @@ def test_approval_needs_every_flag_answered_and_none_accepted(rendered):
     p = save(path, doc)
     with pytest.raises(review.ReviewError, match="no listen review"):
         review.approve(p, "v1")
-    review.packet(p, "v1", "listen", fixes_only=True)
+    review.packet(p, "v1", "listen")
     flags = review.record(p, "v1", "listen", REPLY, "gemini-4-neon")["flags"]
     assert [(f["id"], f["bar"], f["time"]) for f in flags] == [("F1", 3.0, "0:04.0"), ("F2", 6.0, "0:10.0")]
     with pytest.raises(review.ReviewError, match="F1, F2 not answered"):
@@ -154,7 +155,7 @@ def test_approval_needs_every_flag_answered_and_none_accepted(rendered):
 def test_a_new_render_hears_each_accepted_fix_against_the_old(rendered):
     path, doc = rendered
     p = save(path, doc)
-    review.packet(p, "v1", "listen", fixes_only=True)
+    review.packet(p, "v1", "listen")
     review.record(p, "v1", "listen", REPLY, "gemini-4-neon")
     review.answer(p, "v1", "listen", "F1", "accept", "the fade is too short")
     render.render(p, "v2")
@@ -200,6 +201,113 @@ def test_parse_clock_handles_ranges_and_global_flags(doc, tmp_path):
     assert rec["flags"][0]["bar"] == 6.0 and rec["flags"][1]["bar"] is None
 
 
+def test_a_number_in_a_flag_is_a_time_only_when_it_reads_as_one(doc):
+    p = project.parse(doc)
+    assert review.parse_clock("Chorus 1 (1:23)") == 83.0 and review.parse_clock("2 spots, worst at 1:23.5") == 83.5
+    assert review.parse_clock("83") == review.parse_clock("83.0 s") == review.parse_clock("83–90 seconds") == 83.0
+    assert review.parse_clock("Chorus 1") is None and review.parse_clock("bar 40") is None
+    assert review._parse_bar({"time": "bar 40"}, p) == 40.0
+    assert review._parse_bar({"bars": "Chorus 1, bars 33-48"}, p) == review._parse_bar({"bars": "33-48"}, p) == 33.0
+    assert review._parse_bar({"time": "Chorus 1"}, p) is None
+
+
+def test_a_clock_never_reads_sixty_seconds():
+    assert [review.clock(s) for s in (59.94, 59.97, 119.96, -1)] == ["0:59.9", "1:00.0", "2:00.0", "0:00.0"]
+
+
+def test_what_is_playing_gives_tempo_changes_and_skips_unused_songs(doc):
+    doc["songs"]["c"] = {"title": "Gamma", "cameo": True}
+    text = review._what(project.parse(doc))
+    assert "runs at 120 BPM, 2:40.0 long" in text and "Gamma" not in text
+    assert "Gamma (a cameo)" in review._what(project.parse(doc), plan=True)
+    doc["grid"]["tempo_changes"] = [{"time": 20.0, "bpm": 150, "bar": True}]
+    assert "runs at 120 BPM, then 150 from bar 11 (0:20.0), " in review._what(project.parse(doc))
+
+
+def test_a_clash_names_the_bars_it_covers(doc):
+    doc["tone"] = "collision"
+    doc["placements"].append({"bus": "Vocals", "source": "a", "stem": "Vocals", "at": 17, "from": 1, "bars": 8, "why": "the joke"})
+    assert "- bars 17–24: two lead vocals" in review._clashes(lint.lint(project.parse(doc)))
+
+
+def test_a_bar_is_followed_to_where_it_moved(doc):
+    old = project.parse(doc)
+    assert review.moved_to(old, old, 20.5) == 20.5
+    # Four bars cut from the verse: what came after moves up, what came before stays
+    new = copy.deepcopy(doc)
+    new["sections"][1]["bars"] = 20
+    for s in new["sections"][2:]:
+        s["start"] -= 4
+    drums, bass, vocal, *rest = new["placements"]
+    new["placements"] = [part for p in (drums, bass, vocal) for part in (
+        {**p, "bars": 21 - p["at"]}, {**p, "at": 21, "from": 25, "bars": 24})]
+    new["placements"] += [{**p, "at": p["at"] - 4} for p in rest]
+    now = project.parse(new)
+    assert [review.moved_to(old, now, b) for b in (10, 40, 60)] == [10, 36, 56]
+    # A loop fits at any repeat, so its section says where it went
+    for d in (doc, new):
+        for p in d["placements"]:
+            p.update({"from": 1, "repeat": int(p["bars"]), "bars": 1})
+    assert review.moved_to(project.parse(doc), project.parse(new), 40) == 36
+    # What was cut has nowhere to go
+    gone = {**doc, "sections": doc["sections"][:1], "placements": [{**doc["placements"][0], "repeat": 8}]}
+    assert review.moved_to(old, project.parse(gone), 70) is None
+
+
+@needs_ffmpeg
+def test_a_fix_is_heard_against_the_same_part_after_bars_move(rendered, monkeypatch):
+    path, doc = rendered
+    p = save(path, doc)
+    review.packet(p, "v1", "listen")
+    review.record(p, "v1", "listen", '{"verdict": "needs work", "flags": [{"time": "0:10.0", "issue": "thin"}]}', "neon")
+    review.answer(p, "v1", "listen", "F1", "accept", "will thicken")
+    # Two bars cut from the front, and a slower tempo: bar 6 is now bar 4
+    cut = [{**x, "from": 3, "bars": 6} for x in doc["placements"]]
+    p = save(path, doc, placements=cut, sections=[{**doc["sections"][0], "bars": 6}], grid={"bpm": 100.0, "beat_zero": 0.0})
+    render.render(p, "v2")
+    cuts, clip = {}, review.qa.clip
+    monkeypatch.setattr(review.qa, "clip", lambda m, out, a, b, **k: (cuts.update({os.path.basename(out): (a, b)}), clip(m, out, a, b, **k))[1])
+    info = review.packet(p, "v2", "listen", against="v1", fixes_only=True)
+    assert cuts["F1 bar 6 A (v1).m4a"] == (8.0, 12.0)
+    assert cuts["F1 bar 4 B (v2).m4a"] == pytest.approx((4.8, 9.6))
+    assert "F1 at 0:07.2" in open(info["prompt"], encoding="utf-8").read()
+
+
+@needs_ffmpeg
+def test_clips_alone_are_not_asked_about_the_whole_and_approve_nothing(rendered):
+    path, doc = rendered
+    p = save(path, doc)
+    render.render(p, "clips")
+    with pytest.raises(review.ReviewError, match="nothing to hear"):
+        review.packet(p, "clips", "listen", fixes_only=True)
+    info = review.packet(p, "clips", "listen", spot_bars=[4], fixes_only=True)
+    text = open(info["prompt"], encoding="utf-8").read()
+    assert "not the whole of it" in text and "sections that drag" not in text and "Listen to the whole" not in text
+    review.record(p, "clips", "listen", '{"verdict": "ready", "flags": []}', "argon")
+    with pytest.raises(review.ReviewError, match="heard only clips"):
+        review.approve(p, "clips")
+    text = open(review.packet(p, "clips", "listen")["prompt"], encoding="utf-8").read()
+    assert "Listen to the whole of this mashup" in text and "sections that drag" in text
+    review.record(p, "clips", "listen", '{"verdict": "ready", "flags": []}', "neon")
+    # A pass over clips must not take the place of the review that passed it
+    with pytest.raises(review.ReviewError, match="whole master"):
+        review.packet(p, "clips", "listen", spot_bars=[4], fixes_only=True)
+    assert review.approve(p, "clips")["approved"] == "clips"
+
+
+@needs_ffmpeg
+def test_a_packet_is_refused_once_the_project_is_not_what_was_rendered(rendered):
+    path, doc = rendered
+    p = save(path, doc)
+    render.render(p, "moved_on")
+    edited = save(path, doc, placements=doc["placements"][:2])
+    for kind in review.KINDS:
+        with pytest.raises(review.ReviewError, match="changed since 'moved_on' was rendered"):
+            review.packet(edited, "moved_on", kind)
+    # A why changes no sound
+    review.packet(save(path, doc, sections=[{**doc["sections"][0], "why": "one idea"}]), "moved_on", "structure")
+
+
 def test_spots_handles_silent_weak_join(doc):
     p = project.parse(doc)
     found = review.spots(p, {"weak_joins": [{"bar": 9, "difference": None, "weak": True}],
@@ -241,7 +349,7 @@ def test_overwriting_render_invalidates_review_and_needs_work_without_flags_fail
     p = save(path, doc)
     render.render(p, "v_stale")
     # Needs work with 0 flags cannot pass approval
-    review.packet(p, "v_stale", "listen", fixes_only=True)
+    review.packet(p, "v_stale", "listen")
     review.record(p, "v_stale", "listen", '{"verdict": "needs work", "flags": []}', "carbon")
     with pytest.raises(review.ReviewError, match="needs work"):
         review.approve(p, "v_stale")
@@ -275,7 +383,7 @@ def test_overwriting_render_invalidates_review_and_needs_work_without_flags_fail
 def test_against_with_global_flag_includes_chunks(rendered):
     path, doc = rendered
     p = save(path, doc)
-    review.packet(p, "v1", "listen", fixes_only=True)
+    review.packet(p, "v1", "listen")
     review.record(p, "v1", "listen", '{"verdict": "needs work", "flags": [{"issue": "overall too bright"}]}', "carbon")
     review.answer(p, "v1", "listen", "F1", "accept", "will tame highs")
     render.render(p, "v2")
