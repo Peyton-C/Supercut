@@ -36,7 +36,7 @@ STEMS = mixchain.STEMS
 BEJEWELED_JOB = r"""
 import json, sys
 from bejeweled import __version__, config, jobs
-from bejeweled.stems import Stem, StemSet
+from pcmusic.stems import Stem, StemSet
 job = json.loads(sys.argv[1])
 cfg = config.load()
 s = StemSet(title=job["title"], artist=job["artist"], album=job["album"], year=job["year"], bpm=job["bpm"],
