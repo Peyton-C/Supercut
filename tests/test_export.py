@@ -11,10 +11,6 @@ from supercut import export, project, render
 from conftest import needs_ffmpeg
 from test_render import RATE
 
-has_bejeweled = pytest.mark.skipif(
-    shutil.which("uv") is None or not os.path.exists(os.path.join(os.path.dirname(__file__), "..", "..", "bejeweled")),
-    reason="needs a bejeweled checkout beside Supercut")
-
 
 def approve(path, doc, **changes):
     project.save(str(path), {**doc, "setup": 1, "approved": "v1", "export": {"key": "Am", "year": "2026"}, **changes})
@@ -70,8 +66,9 @@ def test_unsafe_title_sanitizes_filename_but_keeps_display_tag(doc, tmp_path):
 
 
 @needs_ffmpeg
-@has_bejeweled
 def test_exports_the_four_deliverables(rendered, tmp_path):
+    if shutil.which("uv") is None or export.bejeweled_folder() is None:
+        pytest.skip("needs uv and a bejeweled checkout")
     path, doc = rendered
     report = export.export(approve(path, doc), "v1", music=str(tmp_path))
     where = report["written"]
